@@ -82,6 +82,8 @@ WhisperKit Large v3 and Apple SpeechTranscriber are wired for iOS transcription.
 
 ## Android Notes
 
+- If every model download fails in an older release APK, update the APK: older builds omitted `android.permission.INTERNET`. The permission now lives in the main manifest so release builds can download packs. Install the update over the existing app to retain its data; it must use the same signing certificate.
+
 - Android uses `local_whisper/speech`, `local_whisper/levels`, and `local_whisper/setup` channels behind the same Dart APIs as iOS.
 - Android uses the stable application ID `info.gabrimatic.localwhisper` and the same Local Whisper launcher mark as iOS/macOS.
 - The Android input method exposes Verify, punctuation, space, new-line, settings, and haptics. Add `android.permission.VIBRATE` with the input method so haptics never crash the app.

@@ -733,7 +733,7 @@ class ModelStore {
     var total = 0;
     await for (final entity in Directory(path).list(recursive: true)) {
       if (entity is File &&
-          !entity.path.endsWith('/local-whisper-model.json')) {
+          entity.uri.pathSegments.last != 'local-whisper-model.json') {
         total += 1;
       }
     }
