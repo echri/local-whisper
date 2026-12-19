@@ -4,6 +4,211 @@ This changelog tracks notable Local Whisper changes.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.0] - 2026-12-16
+
+### Added
+
+- Cohere Transcribe 2.0 and Cohere Transcribe 2.0 Nano in the Model library (`wh engine mlx cohere-transcribe-2` or `cohere-transcribe-2-nano`). On this Mac both made no errors on English and German test recordings or on a 10-minute file of 1,720 words, which took 7 seconds on 2.0 and 3.4 seconds on Nano. Qwen3-ASR made 237 errors on the same file. 14 languages, including English, German, French, Spanish, Arabic, Japanese and Chinese. Clean mode drops fillers.
+- Two more read-aloud voice models next to Kokoro, chosen in Settings -> Voice or with `wh config`:
+  - Phonon 31M by Gradium: 42 English voices, starts speaking at once, about 110 MB, and the least memory. It reads 10 minutes of text in about 12 seconds.
+  - Ming-3.0 TTS 0.5B by inclusionAI: the most natural of the three, 5 English voices, a 3 GB download.
+  Both speak at a fixed speed. `wh whisper --voices` lists the voices of the model in use, `wh models download phonon` or `ming` fetches them, and `wh doctor` checks the one in use.
+
+### Changed
+
+- Qwen3-ASR and the Kokoro voice now run on [mlx-audio](https://github.com/Blaizzy/mlx-audio), which the Model library engine already used, instead of `qwen3-asr-mlx` and `kokoro-mlx`. On this Mac, with the same model files and settings, the text is the same and it is faster: a 10-minute recording on Qwen3-ASR 0.6B takes 21 seconds instead of 66 inside the app, and Kokoro reads 11 minutes of text in 17 seconds instead of 21. Voices, languages, speed, Vocabulary hints and the 48 kHz playback stay as they were. Two packages fewer to install.
+- mlx-audio 0.6.12.
+
+## [1.13.2] - 2026-12-16
+
+### Fixed
+
+- A microphone that does not answer no longer freezes the service. When macOS kept the audio system waiting (for example on an unanswered permission dialog), starting a dictation or `wh listen` waited forever and every later command got "Service is busy" until a restart. Opening the microphone now gives up after 8 seconds with a message that says what to check, later attempts fail at once while macOS is still stuck, and everything else keeps working.
+- `wh update` on a source install keeps the dependency versions the release was tested with. It ran an eager `pip` upgrade that moved dozens of packages past `uv.lock`; it now installs the lock the way `./setup.sh` does.
+- `wh uninstall` asks before it deletes `~/.whisper`, and says that this includes the transcription history and its recordings.
+- `wh transcribe` on a file with no speech says "No speech detected" with Whisper-family engines instead of returning "Thank you.". The file gets the same speech check as a dictation first.
+- iPhone and iPad: starting a recording no longer freezes the app when iOS is slow to start the microphone. The audio setup runs off the main thread, and a start that takes more than 10 seconds says so instead of hanging.
+- Android: a recording that is being transcribed is no longer lost when Android closes the app in the background. A foreground service with a quiet notification keeps it running until the text is saved; it works without the notification if that permission is denied.
+
+## [1.13.1] - 2026-12-15
+
+### Fixed
+
+- Long recordings and long read-aloud texts no longer run the Mac out of memory. The MLX runtime kept every freed buffer, so two minutes of Qwen3-ASR audio held about 20 GB, a ten-minute file or a ten-minute Kokoro read-aloud reached 36 GB and more, macOS started closing other processes, and the service died. The service now caps that cache at 1 GB for Parakeet, the Model library, Qwen3-ASR, and Kokoro. The same ten-minute file peaks at 4 to 8 GB depending on the engine, and Qwen3-ASR and Kokoro finish sooner.
+- Settings -> Vocabulary opens at once with a large replacement list. With a few thousand imported rules the menu app froze at full CPU, because every row was built up front.
+- Retry and Try again on a model card in Settings repair a model whose files are damaged on disk: after a failed load, the next attempt checks the files against the copy's own version and fetches the damaged ones again. It used to fail the same way every time.
+- Replay tutorial starts on the first page. After finishing the tutorial once, it reopened on the last page.
+- Activity counts words the way `wh stats` does. "don't" was split in two, so the panel showed a higher total than the CLI and listed "don" as a top word.
+- VoiceOver reads slider and stepper names once instead of twice, and says "Speak shortcut" instead of "Speak shortcut shortcut".
+- `wh doctor` names the Python of this install in its spaCy hint. A bare `python -m spacy download` pointed at a different interpreter on Homebrew and source installs.
+- Spoken punctuation no longer doubles the marks the engine adds on its own. "lazy dog, period. New line." used to come out as "lazy dog,.." and "walk, question mark." as "walk,?."; it is now "lazy dog." with a line break and "walk?". "scratch that" also takes the engine's trailing mark with it.
+- Whisper large-v3 turbo in the Model library, and remote servers that take a prompt, keep sentence-ending punctuation and capitals when Vocabulary rules are on. The hint list ended without a full stop, and Whisper copied that style.
+- `wh doctor --report` no longer contains the second and later lines of a dictation with line breaks. The service now writes every log entry on one line, and the report drops the lines an older entry ran onto.
+- The remote server, Ollama, and LM Studio addresses refuse a host written as one number, hex, or fewer than four groups, such as `http://134744072/v1`. It was accepted as a local-network name over `http://`, but the system reads it as an internet address.
+- `wh start`, `wh restart`, and `wh backend` return once the service takes commands. The next command in a script used to report "Service not running". A start that first downloads a missing model says so instead of pausing silently.
+- `wh models download <name>` repairs a model whose files are damaged on disk: it checks the copy against the Hub's file list and fetches what is missing or the wrong size. It used to answer "already on this Mac". `wh doctor` reports the running service's engine problem and names that command, and `wh transcribe`, `wh listen`, and `wh whisper` say why the model could not be loaded instead of "Model reload failed".
+- Switching to WhisperKit without `whisperkit-cli` names the command that installs it, `brew install whisperkit-cli`. The message and the docs pointed to `wh doctor --fix`, which installs it only when WhisperKit is already the selected engine.
+- The overlay shows the whole microphone error. Long errors were cut after two lines, which hid the fix at the end.
+- The menu bar panel keeps the "Engine" label on one line. A long engine name, such as Model library with its model or a remote host, squeezed it into one or two letters per line. The download line keeps its percent, and "Yesterday" no longer breaks into two lines in Recent.
+- Several `wh` calls at the same moment get "Service is busy" instead of "Cannot connect to service. Try: wh restart".
+- `wh restart` no longer rebuilds the menu app on every run after a source file changed only its timestamp.
+- `wh config edit` accepts an `$EDITOR` with arguments, such as `code -w`, and says so when the command does not exist instead of ending in a Python traceback.
+- `wh config` no longer crashes on a terminal that reports no width or on a hotkey value that is not text. The editor keeps the saved value on screen when an entry is refused, refuses numbers the service would replace with its default, refuses a shortcut another action already uses, and saves shortcuts in the same spelling as the menu app.
+- A `config.toml` that does not parse is backed up once per broken version instead of on every command, and `wh doctor` reports it instead of showing a green check.
+- Grammar results no longer carry two trailing spaces before a line break.
+- `wh replace add` refuses an empty spoken form instead of reporting it added. `wh transcribe` names an unknown option. `wh listen` refuses negative seconds. `wh remote use` and `wh engine remote` print one hint instead of two run together.
+- `scripts/release.sh` refreshes the local install, so the releasing checkout's `wh version` and About panel show the new version.
+- Mobile: removing the selected pack never switches recording to the remote server on its own. A configured server could be picked as the fallback, which would have sent the next recording off the phone.
+- Mobile remote server refuses a host written as one number, hex, or fewer than four groups, like the Mac. A connection check that finishes after the address was edited no longer shows its result under the new address.
+- Mobile: silence is not turned into text. Qwen3-ASR on Android no longer decodes parts with no sound, and the remote server gets a recording without its quiet start and end. A recording with no sound says "No speech was detected."
+- Android: Back on the first screen sends the app to the background instead of closing it. Closing lost a recording that was being transcribed or kept for Try again. Back in setup goes one step back.
+- Android keyboard: New line acts like Enter (a line break in fields with several lines, the field's own action in single-line ones), Delete removes whole characters such as emoji, the navigation bar no longer covers the bottom row, the keyboard stays visible with a hardware keyboard attached, and "No transcript yet" shows in the keyboard instead of a toast Android drops.
+- Mobile spoken punctuation takes the engine's own marks with it, as on the Mac: "lazy dog, period. New line." gives "lazy dog." and a line break. A filler written as its own sentence ("Android. Um. The") no longer leaves two full stops.
+- Mobile pack downloads: a full disk ends the download with an error instead of hanging, "Trying again in N s" counts down, and an installed pack that fails its file check shows "Needs repair" with Resume instead of "Download paused at 629 MB of 629 MB".
+- Mobile history: times follow the phone's time zone and its 12 or 24-hour setting, a history file with more than 500 entries shows the latest 500, a double tap on a trash icon can no longer confirm the delete dialog, and a copy or export too large for the Android clipboard reports an error. The export and the result chip name the language ("English (US)", "Detected automatically") instead of the raw locale.
+- Mobile modes: the edit sheet no longer crashes when it closes with the keyboard open, an empty name or instruction is flagged instead of ignored, and a long instruction no longer stretches its card over several screens.
+- Mobile setup: "More choices" updates while it is open and offers Use for a pack that is ready, the Apple SpeechTranscriber card shows the system's own reason when it is unavailable, and the microphone and keyboard status refresh when you come back from system Settings.
+- iPhone and iPad: microphone messages say whether iOS will ask or whether access is turned off in Settings, the app says "this iPad" on an iPad, right-to-left transcripts align to the right, and the layout and the keyboard header hold at the largest text sizes.
+
+### Builds
+
+- The macOS bundle includes the menu app and native speech helper for Apple Silicon.
+- No mobile builds ship with this release; the 1.11.1 Android preview APK stays current.
+
+## [1.13.0] - 2026-12-08
+
+### Added
+
+- `wh whisper --speed <0.5-2.0>` sets the speaking rate for one call. `[kokoro_tts] speed` (default `1.0`) sets it for the CLI and the ⌥T shortcut, and `wh config` edits it.
+- `wh whisper --output FILE` writes the speech as a WAV file instead of playing it; `--output -` writes it to stdout. The WAV is 24 kHz, mono, 16-bit PCM, written whole or not at all.
+- `wh whisper --voices` lists the Kokoro voices on this Mac with their language and marks the default, the most natural voices, and the one in use.
+
+### Changed
+
+- The default voice is Heart (`af_heart`), the only voice Kokoro grades A. Configs that already set `voice = "af_sky"` keep Sky; pick Heart in Settings -> Voice or with `wh config`.
+- `--voice` and the voice in `wh config` are checked against the voices on disk. Japanese and Mandarin voices are refused with the reason: their text packages are not part of the install.
+- `wh whisper` options are strict: an unknown option or a missing value is an error instead of being spoken. Text that starts with `--` goes after `--`.
+
+### Fixed
+
+- A failed `wh whisper` always exits non-zero with one line on stderr. Synthesis and playback errors and an unknown voice used to end with no sound and exit 0; text with no words (such as `...`) is refused instead of played as a short breath. Ctrl+C exits 130.
+- `wh whisper` with `--output` or `--speed` refuses to run against an older service that would ignore the option and play the audio aloud.
+- ⌥T shows "TTS error" when synthesis or playback fails instead of going idle without a sound.
+
+### Builds
+
+- The macOS bundle includes the menu app and native speech helper for Apple Silicon.
+- No mobile builds ship with this release; the 1.11.1 Android preview APK stays current.
+
+## [1.12.0] - 2026-11-30
+
+### Added
+
+- Remote server engine (`remote`): sends each finished recording to a speech-to-text model on a cloud service, a server on your network, or another app on the Mac, through the OpenAI-compatible `POST /audio/transcriptions` API.
+- Remote server presets for OpenAI (`gpt-transcribe`), Groq (`whisper-large-v3-turbo`, `whisper-large-v3`), and Mistral (`voxtral-mini-transcribe-3`), plus any server with that API, such as mlx-audio, vLLM, LocalAI, or a WhisperKit server.
+- The remote engine is never the default and never an automatic fallback. The macOS app asks you to confirm before switching to a server that is not on the Mac and names the host.
+- Every engine card, the menu bar, and `wh models` say where a model runs: This Mac, Local network, or Internet.
+- Remote server API keys are stored in the macOS login Keychain, one entry per server. They are never written to `config.toml`, never logged, never passed on a command line, and never sent to another server. `LOCAL_WHISPER_REMOTE_API_KEY` is read only when the Keychain has no key for that server.
+- The remote engine requires `https://` for internet hosts, accepts `http://` only for this Mac and private-network addresses, refuses addresses with a user name or password, refuses redirects, and always verifies certificates.
+- Long recordings sent to a remote server are split at a quiet moment to respect `max_upload_mb` (default 24) and `max_chunk_seconds` (default 600). Rate limits and server errors are retried with backoff, and a request is sent once more without language or spelling hints if the server rejects them.
+- Remote errors say what happened: key missing or rejected, model not found, server unreachable, recording too large, rate limit or quota.
+- `wh remote` shows the remote server and sets it up: `set`, `preset`, `url`, `model`, `language`, `key` (hidden input, `--clear` to remove), `test`, and `use`. `wh engine remote` also switches to it.
+- Model library engine (`mlx`): more on-device models through the MLX audio runtime, loaded only when you select it. Fluid Speech Pro (English and 24 European languages, about 2.4 GB, removes fillers and repeated words itself), Whisper large-v3 turbo (99 languages including Persian, about 1.5 GB, accepts Vocabulary spellings as hints), and Nemotron Unified 0.6B (25 European languages, about 0.7 GB).
+- `mlx.model` also takes any Hugging Face repo id of an MLX speech model or a folder path. Switch with `wh engine mlx [model]`, or pick a model with its size in Settings.
+- Persian and other languages outside the European set have an in-process option, Whisper large-v3 turbo, next to Qwen3-ASR and WhisperKit.
+- `wh models` lists every model with its state, size, and location. `wh models download <name>` and `wh models remove <name>` manage one model.
+- `HF_ENDPOINT` selects a Hugging Face mirror for model downloads. `HF_TOKEN` is sent only to that endpoint.
+- macOS Transcription panel: one card per engine with a state pill, where the model runs (This Mac, Local network, or Internet with the host), its size on disk or download size, and its folder with a Finder button once it is on disk.
+- macOS downloads show bytes, speed, and time left with Cancel, and "Resume download" for a partial one. A download larger than 500 MB or of unknown size asks first and shows the size and free space. Failures show the reason with Retry and Dismiss.
+- macOS Model library settings: model picker with sizes, a custom model or folder field, language, "Remove fillers and repeats" for Fluid Speech Pro, Vocabulary hints for Whisper, and Remove for each downloaded model except the one in use.
+- macOS Remote server settings: service picker (OpenAI, Groq, Mistral, My own server), server address, an API key saved in the Keychain and never shown again, model with the server's own list after Check connection, language, and Advanced options for Vocabulary spellings, spelling hints, timeout, upload limit, and longest request.
+- The menu bar panel shows download progress with Cancel, "Switching to ...", an engine problem with Download or Try again, or Ready. Engine entries say Not set up, Internet (host), or Download with the size, and "Sending audio to host" shows while audio goes to a server.
+- The menu bar icon shows a slashed waveform when the service is not running and a warning when the speech engine has a problem.
+- Onboarding has a speech model step with the same engine cards as Settings, shows permission results as soon as macOS answers, and ends with a checklist.
+- The Advanced panel shows each permission's state and a speech model storage row with used and free space; Run wh doctor opens Terminal.
+- About credits mlx-audio, Fluid Speech Pro, Whisper, and Nemotron, with the Fluid Speech Pro attribution.
+- `LocalWhisperUI --snapshot <folder> [--appearance light|dark]` renders every panel off screen to PNG files and quits.
+- Mobile remote server: the same services and rules as the Mac, with Check connection, a confirmation before the first use of an internet server, the destination shown on the Record screen, and the engine and host saved with each history entry. Keys live in the Keychain on iPhone and are encrypted with the Keystore on Android, never in backups.
+- The Android keyboard has an "Insert latest transcript" key.
+- Mobile language choice reaches the engine on both platforms, "Detect automatically" is a language choice, and the app warns when the selected pack does not support the chosen language.
+
+### Changed
+
+- One downloader fetches every model. It knows the size before it starts, refuses a download that would leave less than 1 GB free, shows bytes, speed, and time left, can be canceled at any moment, and continues from the last byte after a cancel, a dropped connection, or a restart. It verifies checksums, retries with backoff, and explains failures in plain words (no internet, model not found, needs an approved Hugging Face account, disk full).
+- An interrupted download continues instead of starting over, and setup and `wh update` no longer stop a model download after 3 minutes.
+- Dictation keeps working on the current engine while another model downloads; the switch happens when the new model is loaded. A failed switch restores the previous engine and setting.
+- Models load from the files on disk. When the model is already downloaded, starting the service does not contact Hugging Face.
+- A model setting (`parakeet_v3.model`, `qwen3_asr.model`, `mlx.model`, `kokoro_tts.model`) is a Hugging Face repo id or the path of a folder that already holds the model. Local Whisper never deletes such a folder.
+- WhisperKit models are downloaded by Local Whisper into `~/.whisper/models` with the same progress, cancel, and resume. An existing copy under `~/Documents/huggingface` is still used. WhisperKit still needs `whisperkit-cli` (`wh doctor --fix` installs it) and runs on this Mac only; use the remote engine for a WhisperKit server on another machine.
+- If the engine cannot start (model missing, load failed, server unreachable), the service stays up, shows the reason in the menu bar and Settings, and tries again on the next dictation or when you press Download or Try again. It no longer exits. Missing Microphone permission no longer stops the service either.
+- Ollama and LM Studio can run on this Mac, on your local network over `http://`, or on an `https://` host. `http://` to an internet host is refused.
+- Turning grammar on before Ollama or LM Studio is running keeps it on and connects when the server appears.
+- Grammar failures report the server's real HTTP status, and with notifications on, a "Grammar skipped" notification says the raw transcription was delivered.
+- `wh doctor` checks the Ollama and LM Studio servers at their configured addresses, and the remote server when it is the active engine.
+- A missing Kokoro voice downloads when the service starts with text-to-speech on.
+- Source setup (`./setup.sh`) installs the exact dependency versions from `uv.lock`, installing `uv` with Homebrew if needed, and prepares the model with the same downloader the app uses.
+- Parakeet-TDT v3 stays the default engine. Updated parakeet-mlx to 0.8.0 and added mlx-audio 0.6.8 for the Model library.
+- The macOS confirmation for a server that is not on this Mac also appears when the address or service changes while the remote engine is in use. An internet server without a saved key shows "No key".
+- The macOS engine picker changes only after the service confirms the switch.
+- WhisperKit downloads like every other model in the macOS app, with progress; its server address fields moved under Advanced.
+- The Voice panel shows the Kokoro voice size, progress, Cancel, and Try again, and the filler toggle explains the new rule.
+- Only one copy of the menu bar app runs at a time. Restarting the service from the app no longer closes the Settings window. Notification permission is requested only when you turn notifications on.
+- The mobile Models tab lists only packs that run on the phone: WhisperKit Large v3 Turbo, Apple SpeechTranscriber, Remote server, and Local Cleanup on iPhone; Parakeet-TDT 0.6B (new downloads get the Ultra edition), Qwen3-ASR 0.6B, Remote server, and Local Cleanup on Android. The MLX and Kokoro catalog entries are gone.
+- Mobile pack downloads confirm the size and free space and warn on mobile data, can be stopped and resumed (also after the app was closed), and check every file against its checksum at a pinned revision. Errors appear on the pack's card, and removing a pack asks first.
+- Mobile packs and history live in the app's private storage and are not included in backups. History keeps the latest 500 entries.
+- Mobile recordings show a Preparing state while the model loads and a Stop button while transcribing. Android splits long recordings into parts.
+- Mobile text cleanup keeps "like", "you know", and "I mean", leaves decimals, domains, and times intact, and handles Persian and CJK sentence marks.
+- Mobile auto-copy is off for new installs. Copies are local-only on iPhone and marked sensitive on Android.
+- The iPhone keyboard runs without Full Access, so it has no mode marker keys and no haptics. The Android keyboard no longer has mode marker keys.
+
+### Fixed
+
+- The hallucination filter runs only for Whisper-family engines (WhisperKit, the remote server, and Whisper models in the Model library). It removes stock phrases only as a whole line, or a few unmistakable ones as a separate trailing sentence, so sentences such as "turn the music down" or "see you next time" are no longer deleted.
+- Filler removal no longer deletes real words. "uh", "umm", "hmm", and "mm-hmm" are always removed; "um", "er", "ah", and "oh" only between pauses in English text; nothing next to a number is touched ("5 mm"). German "Er kommt um 5 Uhr" stays intact.
+- A failed auto-paste shows "Paste failed. Text copied." and leaves the text on the clipboard.
+- Auto-paste keeps a copied image, file, or rich text on the clipboard instead of replacing it with empty text.
+- Long recordings mark parts that failed to transcribe in the text and show "Copied with gaps" or "Pasted with gaps", with a notification when notifications are on.
+- A failed model reload no longer blocks the service until restart.
+- Crash recovery replays an interrupted recording once, so audio that crashes the engine cannot crash every restart.
+- A wrong value or type in `config.toml` prints a warning and uses the default for that field; it can no longer stop the service from starting.
+- `wh listen` and `wh transcribe` run under the same watchdog as dictation. Esc no longer cancels `wh listen`.
+- WhisperKit's model status no longer always reads "not downloaded".
+- Text-to-speech shows "Voice not ready" when the Kokoro voice is not downloaded, instead of staying silent.
+- Filler removal restores the capital letter of the word that opens the sentence after a removed filler ("Um, turn it down" becomes "Turn it down").
+- On mobile, leaving the app, a call, or a disconnected microphone finishes the recording and transcribes it instead of deleting it. The recording is kept until its text is saved, with Try again and Delete.
+
+### Security
+
+- `wh doctor --report` redacts every log line that can contain transcript text.
+- Grammar requests to Ollama and LM Studio never follow redirects, and LM Studio's placeholder key is not sent to an internet host.
+
+### Removed
+
+- The stale `scripts/build_app.sh` and `scripts/install_app.sh`. `./setup.sh` and `wh build` build the menu app.
+
+### Builds
+
+- The macOS bundle includes the menu app and native speech helper for Apple Silicon.
+- No mobile builds ship with this release; the 1.11.1 Android preview APK stays current.
+
+## [1.11.3] - 2026-11-29
+
+### Changed
+
+- Updated qwen3-asr-mlx to 0.3.0. Its log-mel frontend now matches the Whisper feature extractor Qwen3-ASR is trained on, so the Qwen3-ASR engine gets the input the model expects. kokoro-mlx is 0.1.4.
+- Updated mobile packages and build tooling: sherpa-onnx 2.0.1, Android Gradle Plugin 9.5.0 and Gradle 9.8.2. The mobile dependency lock resolves on Flutter 3.50.1.
+- CI actions are pinned to commit SHAs.
+
+### Security
+
+- Updated filelock to 4.2.1, which fixes 16 advisories in its file locks, including [GHSA-v4x8-3wr5-3wq8](https://github.com/advisories/GHSA-v4x8-3wr5-3wq8) and [GHSA-69hj-f68j-2879](https://github.com/advisories/GHSA-69hj-f68j-2879). Homebrew installs get it with this release.
+- Updated setuptools to 84.1.0 ([GHSA-xmj3-9gf7-h52w](https://github.com/advisories/GHSA-xmj3-9gf7-h52w)).
+
+### Builds
+
+- The macOS menu app and native speech helper are unchanged from 1.11.2, and the Homebrew formula keeps the 1.11.2 bundle.
+- No mobile builds ship with this release; the 1.11.1 Android preview APK stays current.
+
 ## [1.11.2] - 2026-10-22
 
 ### Changed

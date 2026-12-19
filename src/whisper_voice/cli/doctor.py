@@ -4,6 +4,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -26,13 +27,11 @@ from .constants import (
     INSTALL_BREW,
     INSTALL_SOURCE,
     LAUNCHAGENT_PLIST,
-    MODEL_DIR,
     get_install_method,
 )
 from .lifecycle import _get_config_path, _is_running
 
 FORMULA_NAME = "gabrimatic/local-whisper/local-whisper"
-MODEL_PREP_TIMEOUT_SECONDS = 180
 
 
 def _doctor_pass(msg: str):
@@ -163,7 +162,7 @@ def cmd_doctor(args: list):
     missing_pkgs = []
     for pkg in [
         "sounddevice", "numpy", "pynput", "AVFoundation", "parakeet_mlx",
-        "qwen3_asr_mlx", "kokoro_mlx", "requests", "soundfile", "misaki",
+        "mlx_audio", "requests", "soundfile", "misaki",
     ]:
         try:
             __import__(pkg)
@@ -240,14 +239,16 @@ def cmd_doctor(args: list):
         else:
             core_ok = False
 
-    # 6. spaCy model (only required when TTS is enabled)
+    # 6. spaCy model (only required when TTS is on with the Kokoro voice model)
     try:
         from whisper_voice.config import load_config
         tts_enabled = load_config().tts.enabled
+        tts_provider = load_config().tts.provider
     except Exception:
         tts_enabled = False
+        tts_provider = "kokoro"
 
-    if tts_enabled:
+    if tts_enabled and tts_provider == "kokoro":
         spacy_ok = False
         try:
             result = subprocess.run(
@@ -260,10 +261,13 @@ def cmd_doctor(args: list):
         if spacy_ok:
             _doctor_pass("spaCy model (en_core_web_sm)")
         else:
-            hint = "Run: python -m spacy download en_core_web_sm" if not fix else ""
+            # Name the interpreter this install runs on: a bare "python" is a
+            # different one for Homebrew and for a source checkout's venv.
+            spacy_command = f"{shlex.quote(str(python))} -m spacy download en_core_web_sm"
+            hint = f"Run: {spacy_command}" if not fix else ""
             _doctor_fail("spaCy model en_core_web_sm not found", hint)
             if fix:
-                _doctor_fixing("python -m spacy download en_core_web_sm")
+                _doctor_fixing(spacy_command)
                 result = subprocess.run(
                     [python, "-m", "spacy", "download", "en_core_web_sm"],
                     capture_output=True,
@@ -276,7 +280,7 @@ def cmd_doctor(args: list):
             else:
                 core_ok = False
     else:
-        _doctor_info("spaCy model (TTS disabled, not required)")
+        _doctor_info("spaCy model (only the Kokoro voice needs it)")
 
     # 7. Active transcription model only. Users who switch engines later
     # download + warm on that engine's first call (lazy-loaded).
@@ -288,91 +292,112 @@ def cmd_doctor(args: list):
 
     try:
         from whisper_voice.engines import ENGINE_REGISTRY
-        from whisper_voice.engines.status import engine_model_status
+        from whisper_voice.engines.status import engine_model_spec
         from whisper_voice.engines.whisperkit_runtime import (
             ensure_whisperkit_cli_installed,
             whisperkit_cli_path,
         )
 
-        status = engine_model_status(active_engine)
+        from .models import download_with_progress
+
+        label = ENGINE_REGISTRY.get(active_engine).name if active_engine in ENGINE_REGISTRY else active_engine
+        engine_ok = True
         if active_engine == "whisperkit":
             if whisperkit_cli_path():
                 _doctor_pass("WhisperKit CLI (active engine)")
             else:
                 hint = "Run: wh doctor --fix" if not fix else ""
                 _doctor_fail("WhisperKit CLI not installed for active engine", hint)
+                engine_ok = False
                 if fix:
                     _doctor_fixing("brew install whisperkit-cli")
                     try:
                         ensure_whisperkit_cli_installed()
                         _doctor_pass("WhisperKit CLI installed")
-                    except Exception:
-                        _doctor_fail("WhisperKit CLI install failed")
-                        core_ok = False
-                else:
+                        engine_ok = True
+                    except Exception as exc:
+                        _doctor_fail(f"WhisperKit CLI install failed: {exc}")
+                if not engine_ok:
                     core_ok = False
-        elif status.get("cache_dir"):
-            label = ENGINE_REGISTRY.get(active_engine).name if active_engine in ENGINE_REGISTRY else active_engine
-            repo = status.get("hf_repo") or active_engine
-            if status.get("downloaded"):
-                _doctor_pass(f"{label} model (active engine)")
+
+        if active_engine == "remote":
+            from whisper_voice.engines.remote import RemoteEngine
+
+            remote_engine = RemoteEngine()
+            try:
+                probe = remote_engine.probe()
+            finally:
+                remote_engine.close()
+            if probe.ok:
+                _doctor_pass(f"Remote server (active engine): {probe.message}")
+            else:
+                _doctor_fail(f"Remote server (active engine): {probe.message}", "Set it up with: wh remote")
+                core_ok = False
+        else:
+            try:
+                spec = engine_model_spec(active_engine)
+            except ValueError as exc:
+                spec = None
+                _doctor_fail(f"{label} model setting is not valid: {exc}")
+                core_ok = False
+                engine_ok = False
+            if spec is None:
+                if engine_ok and active_engine != "whisperkit":
+                    _doctor_info(f"Active engine '{active_engine}' manages its own model")
+            elif spec.load_path is not None:
+                _doctor_pass(f"{spec.label} model (active engine)")
+            elif spec.ref.is_folder:
+                _doctor_fail(f"{spec.label}: no usable model in {spec.storage_path}")
+                core_ok = False
             else:
                 hint = "Run: wh doctor --fix" if not fix else ""
-                _doctor_fail(f"{label} model not ready ({repo})", hint)
+                _doctor_fail(f"{spec.label} model not downloaded ({spec.repo})", hint)
                 if fix:
-                    _doctor_fixing(f"Downloading {label} model...")
-                    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-                    model_env = os.environ.copy()
-                    model_env["HF_HUB_CACHE"] = str(MODEL_DIR)
-                    model_env["HF_HUB_DISABLE_TELEMETRY"] = "1"
-                    model_env.pop("HF_HUB_OFFLINE", None)
-                    result = subprocess.run(
-                        [
-                            python,
-                            "-c",
-                            "from whisper_voice.engines.status import ensure_engine_model_cached; "
-                            f"ensure_engine_model_cached({active_engine!r})",
-                        ],
-                        env=model_env, capture_output=True, timeout=600,
-                    )
-                    if result.returncode == 0:
-                        _doctor_pass(f"{label} model downloaded")
+                    _doctor_fixing(f"Downloading {spec.label}...")
+                    ok, error = download_with_progress(spec)
+                    if ok:
+                        _doctor_pass(f"{spec.label} model downloaded")
                     else:
-                        _doctor_fail(f"{label} model download failed")
+                        _doctor_fail(error)
                         core_ok = False
                 else:
                     core_ok = False
-        else:
-            _doctor_info(f"Active engine '{active_engine}' manages its own model")
-    except Exception:
-        _doctor_warn("Could not inspect active model cache")
+    except Exception as exc:
+        _doctor_warn(f"Could not inspect the active model: {exc}")
 
-    # 8. Kokoro TTS model (only required when TTS is enabled)
+    # 8. The read-aloud voice model (only required when TTS is enabled)
     if tts_enabled:
-        kokoro_model_dir = MODEL_DIR / "models--mlx-community--Kokoro-82M-bf16"
-        if kokoro_model_dir.is_dir():
-            _doctor_pass("Kokoro TTS model")
+        from whisper_voice.engines.status import tts_model_specs
+        from whisper_voice.tts import active_tts_settings
+
+        from .models import download_with_progress
+
+        try:
+            from whisper_voice.config import load_config as _load_config
+
+            _provider, _model, _voice, _speed = active_tts_settings(_load_config())
+            voice_specs = tts_model_specs(_provider, _model)
+        except ValueError as exc:
+            voice_specs = None
+            _doctor_fail(f"Text-to-speech model setting is not valid: {exc}")
+            core_ok = False
+        missing_specs = [spec for spec in voice_specs or () if spec.load_path is None]
+        if voice_specs is None:
+            pass
+        elif not missing_specs:
+            _doctor_pass(f"{voice_specs[0].label} (text to speech)")
         else:
             hint = "Run: wh doctor --fix" if not fix else ""
-            _doctor_fail("Kokoro TTS model not found", hint)
+            _doctor_fail(f"{voice_specs[0].label} not downloaded", hint)
             if fix:
-                _doctor_fixing("Downloading Kokoro TTS model...")
-                MODEL_DIR.mkdir(parents=True, exist_ok=True)
-                model_env = os.environ.copy()
-                model_env["HF_HUB_CACHE"] = str(MODEL_DIR)
-                model_env["HF_HUB_DISABLE_TELEMETRY"] = "1"
-                model_env["HF_HUB_OFFLINE"] = "0"
-                result = subprocess.run(
-                    [python, "-c",
-                     "from kokoro_mlx import KokoroTTS; "
-                     "KokoroTTS.from_pretrained('mlx-community/Kokoro-82M-bf16')"],
-                    env=model_env, capture_output=True, timeout=300,
-                )
-                if result.returncode == 0:
-                    _doctor_pass("Kokoro TTS model downloaded")
-                else:
-                    _doctor_fail("Kokoro TTS model download failed")
-                    core_ok = False
+                for spec in missing_specs:
+                    _doctor_fixing(f"Downloading {spec.label}...")
+                    ok, error = download_with_progress(spec)
+                    if ok:
+                        _doctor_pass(f"{spec.label} downloaded")
+                    else:
+                        _doctor_fail(error)
+                        core_ok = False
             else:
                 core_ok = False
     else:
@@ -380,7 +405,22 @@ def cmd_doctor(args: list):
 
     # 9. Config file
     config_path = _get_config_path()
+    config_error = None
     if config_path.exists():
+        try:
+            import tomllib
+
+            tomllib.loads(config_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            config_error = str(exc)
+    if config_error:
+        # The service runs on defaults while the file does not parse.
+        _doctor_fail(
+            f"Config file has a syntax error: {config_error}",
+            f"Fix {config_path}; until then Local Whisper runs on default settings",
+        )
+        core_ok = False
+    elif config_path.exists():
         _doctor_pass("Config file")
     else:
         hint = "Run: wh doctor --fix" if not fix else ""
@@ -534,6 +574,16 @@ def cmd_doctor(args: list):
     if running:
         pid_str = str(pid) if pid else "unknown"
         _doctor_pass(f"Service running (pid {pid_str})")
+        # The service knows when its speech engine could not start (a model
+        # that does not load, for example). The remote server has its own
+        # check above.
+        if active_engine != "remote":
+            from .client import send_service_request
+
+            problem = (send_service_request({"action": "status"}, timeout=3.0) or {}).get("problem")
+            if problem:
+                _doctor_fail(f"Speech engine is not usable: {problem}", _engine_problem_hint(active_engine))
+                core_ok = False
     else:
         hint = "Run: wh start" if not fix else ""
         _doctor_fail("Service not running", hint)
@@ -556,27 +606,34 @@ def cmd_doctor(args: list):
     print(f"  {C_BOLD}Optional{C_RESET}")
     print()
 
-    # 15. Ollama
-    if shutil.which("ollama"):
-        try:
-            import requests
-            requests.get("http://localhost:11434/", timeout=2)
-            _doctor_info("Ollama installed, server running")
-        except Exception:
-            _doctor_info("Ollama installed, server not running")
-    else:
-        _doctor_info("Ollama not installed")
+    # 15 + 16. Grammar servers, at the addresses in the config (which may be
+    # another machine), not a hardcoded localhost port.
+    try:
+        import requests
 
-    # 16. LM Studio
-    if shutil.which("lms"):
-        try:
-            import requests
-            requests.get("http://localhost:1234/", timeout=2)
-            _doctor_info("LM Studio installed, server running")
-        except Exception:
-            _doctor_info("LM Studio installed, server not running")
-    else:
-        _doctor_info("LM Studio not installed")
+        from whisper_voice.backends.base import endpoint_location, safe_url
+        from whisper_voice.config import load_config as _load_cfg
+
+        _cfg = _load_cfg()
+        for _name, _binary, _url in (
+            ("Ollama", "ollama", _cfg.ollama.check_url),
+            ("LM Studio", "lms", _cfg.lm_studio.check_url),
+        ):
+            _installed = bool(shutil.which(_binary))
+            _location, _error = endpoint_location(_url)
+            if _error:
+                _doctor_info(f"{_name}: address not usable ({_error})")
+                continue
+            try:
+                requests.get(_url, timeout=2, allow_redirects=False)
+                _doctor_info(f"{_name} server running at {safe_url(_url)}")
+            except Exception:
+                if _installed:
+                    _doctor_info(f"{_name} installed, server not running")
+                else:
+                    _doctor_info(f"{_name} not installed and no server at {safe_url(_url)}")
+    except Exception:
+        _doctor_info("Grammar servers could not be checked")
 
     # 17. Apple Intelligence
     try:
@@ -614,6 +671,38 @@ def cmd_doctor(args: list):
     print()
 
     sys.exit(0 if core_ok else 1)
+
+
+def _apple_intelligence_extra() -> bool:
+    """macOS 26 or later gets the Apple Intelligence extra, as in setup.sh."""
+    import platform
+
+    try:
+        return int(platform.mac_ver()[0].split(".")[0]) >= 26
+    except (ValueError, IndexError):
+        return False
+
+
+def _pip_target(project_root: Path) -> str:
+    target = str(project_root)
+    return f"{target}[apple-intelligence]" if _apple_intelligence_extra() else target
+
+
+def _install_dependencies(project_root: Path, python: str):
+    """Install the locked dependencies into the venv, like setup.sh."""
+    uv = shutil.which("uv")
+    venv = Path(python).parent.parent
+    # Only ever sync into the project's own virtual environment.
+    if uv and (project_root / "uv.lock").exists() and (venv / "pyvenv.cfg").exists():
+        cmd = [uv, "sync", "--locked", "--no-dev", "--inexact", "--python", str(python)]
+        if _apple_intelligence_extra():
+            cmd.extend(["--extra", "apple-intelligence"])
+        env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv))
+        result = subprocess.run(cmd, cwd=str(project_root), env=env)
+        if result.returncode == 0:
+            return result
+        print(f"{C_YELLOW}  Locked install failed. Falling back to pip without the lock.{C_RESET}")
+    return subprocess.run([python, "-m", "pip", "install", "-e", _pip_target(project_root)])
 
 
 def cmd_update(
@@ -721,12 +810,13 @@ def cmd_update(
     else:
         return fail("Update failed: git not found")
 
-    # Step 2: pip install -e . --upgrade
+    # Step 2: install the dependencies the release was tested with, the same
+    # way setup.sh does: exactly uv.lock, or plain pip without upgrading when
+    # uv or the lock is missing. An eager pip upgrade moved dozens of packages
+    # past the lock to versions nobody had tested together.
     print(f"\n  {C_BOLD}2/5  Updating Python dependencies...{C_RESET}")
     report("processing", "Updating: installing dependencies...")
-    result = subprocess.run(
-        [python, "-m", "pip", "install", "-e", str(project_root), "--upgrade", "--upgrade-strategy", "eager"],
-    )
+    result = _install_dependencies(project_root, python)
     if result.returncode != 0:
         print(f"{C_RED}  pip install failed{C_RESET}", file=sys.stderr)
         if pulled and pre_pull_sha and git:
@@ -781,114 +871,168 @@ def cmd_update(
 
 
 def _update_models(required: bool = False) -> bool:
-    """Check and download updates for the active engine's model + Kokoro TTS."""
-    python = _get_venv_python()
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    model_env = os.environ.copy()
-    model_env["HF_HUB_OFFLINE"] = "0"
-    model_env["HF_HUB_DISABLE_TELEMETRY"] = "1"
-    model_env["HF_HUB_CACHE"] = str(MODEL_DIR)
+    """Make sure the active engine's model (and the Kokoro voice) is on disk.
+
+    Downloads run to completion with progress and no fixed time limit: a
+    multi-gigabyte model on an ordinary connection takes longer than any
+    timeout worth choosing, and an interrupted download continues next time.
+    """
+    from .models import download_with_progress
 
     try:
         from whisper_voice.config import load_config
-        active_engine = load_config().transcription.engine
+
+        config = load_config()
+        active_engine = config.transcription.engine
+        tts_enabled = bool(config.tts.enabled)
+        from whisper_voice.tts import active_tts_settings
+
+        tts_provider, tts_model, _voice, _speed = active_tts_settings(config)
     except Exception:
         active_engine = "parakeet_v3"
+        tts_enabled = False
+        tts_provider, tts_model = "kokoro", None
 
-    try:
-        from whisper_voice.engines import ENGINE_REGISTRY
-        from whisper_voice.engines.status import engine_model_status
-        from whisper_voice.engines.whisperkit_runtime import ensure_whisperkit_cli_installed
-
-        status = engine_model_status(active_engine)
-    except Exception:
-        status = {}
+    ok = True
 
     if active_engine == "whisperkit":
         try:
-            ensure_whisperkit_cli_installed()
-            failed = False
-        except Exception:
-            failed = True
-            print(f"{C_YELLOW}  WhisperKit CLI check failed - skipping{C_RESET}")
-        if failed and required:
-            return False
-    elif status.get("cache_dir"):
-        label = ENGINE_REGISTRY.get(active_engine).name if active_engine in ENGINE_REGISTRY else active_engine
-        timed_out = False
-        try:
-            result = subprocess.run(
-                [
-                    python,
-                    "-c",
-                    "from whisper_voice.engines.status import ensure_engine_model_cached; "
-                    f"ensure_engine_model_cached({active_engine!r})",
-                ],
-                env=model_env,
-                timeout=MODEL_PREP_TIMEOUT_SECONDS,
-            )
-            failed = result.returncode != 0
-        except subprocess.TimeoutExpired:
-            failed = True
-            timed_out = True
-            print(
-                f"{C_YELLOW}  {label} model check timed out after "
-                f"{MODEL_PREP_TIMEOUT_SECONDS}s - skipping{C_RESET}"
-            )
-        if failed and not timed_out:
-            print(f"{C_YELLOW}  {label} model check failed - skipping{C_RESET}")
-        if failed:
-            if required:
-                return False
-    else:
-        print(f"{C_DIM}  Active engine '{active_engine}' manages its own model.{C_RESET}")
+            from whisper_voice.engines.whisperkit_runtime import ensure_whisperkit_cli_installed
 
-    try:
-        from whisper_voice.config import load_config
-        tts_enabled = load_config().tts.enabled
-    except Exception:
-        tts_enabled = False
+            ensure_whisperkit_cli_installed()
+        except Exception as exc:
+            print(f"{C_YELLOW}  WhisperKit CLI is not installed: {exc}{C_RESET}")
+            ok = False
+
+    if active_engine == "remote":
+        print(f"{C_DIM}  The remote server needs no model on this Mac.{C_RESET}")
+    else:
+        try:
+            from whisper_voice.engines.status import engine_model_spec
+
+            spec = engine_model_spec(active_engine)
+        except ValueError as exc:
+            print(f"{C_YELLOW}  The model setting is not valid: {exc}{C_RESET}")
+            spec = None
+            ok = False
+        except Exception as exc:
+            print(f"{C_YELLOW}  Could not read the model setting: {exc}{C_RESET}")
+            spec = None
+            ok = False
+        if spec is None:
+            if ok and active_engine not in ("whisperkit",):
+                print(f"{C_DIM}  Active engine '{active_engine}' manages its own model.{C_RESET}")
+        elif spec.load_path is not None:
+            print(f"  {C_GREEN}✓{C_RESET}  {spec.label} is on this Mac")
+        elif spec.ref.is_folder:
+            print(f"{C_YELLOW}  No usable model in {spec.storage_path}{C_RESET}")
+            ok = False
+        else:
+            print(f"  {C_DIM}Downloading {spec.label}{C_RESET}")
+            done, error = download_with_progress(spec)
+            if done:
+                print(f"  {C_GREEN}✓{C_RESET}  {spec.label} downloaded")
+            else:
+                print(f"{C_YELLOW}  {error}{C_RESET}")
+                ok = False
 
     if tts_enabled:
-        timed_out = False
         try:
-            result = subprocess.run(
-                [
-                    python, "-c",
-                    "from kokoro_mlx import KokoroTTS; "
-                    "KokoroTTS.from_pretrained('mlx-community/Kokoro-82M-bf16'); "
-                    "print('Kokoro TTS up to date.')",
-                ],
-                env=model_env,
-                timeout=MODEL_PREP_TIMEOUT_SECONDS,
-            )
-            failed = result.returncode != 0
-        except subprocess.TimeoutExpired:
-            failed = True
-            timed_out = True
-            print(
-                f"{C_YELLOW}  Kokoro TTS model check timed out after "
-                f"{MODEL_PREP_TIMEOUT_SECONDS}s - skipping{C_RESET}"
-            )
-        if failed and not timed_out:
-            print(f"{C_YELLOW}  Kokoro TTS model check failed - skipping{C_RESET}")
-        if failed:
-            if required:
-                return False
+            from whisper_voice.engines.status import tts_model_specs
+
+            voice_specs = tts_model_specs(tts_provider, tts_model)
+        except ValueError as exc:
+            print(f"{C_YELLOW}  The text-to-speech voice setting is not valid: {exc}{C_RESET}")
+            voice_specs = []
+        for spec in voice_specs:
+            if spec.load_path is None:
+                print(f"  {C_DIM}Downloading the {spec.label}{C_RESET}")
+                done, error = download_with_progress(spec)
+                if done:
+                    print(f"  {C_GREEN}✓{C_RESET}  {spec.label} downloaded")
+                else:
+                    # The voice is optional: report it, never fail setup over it.
+                    print(f"{C_YELLOW}  {error}{C_RESET}")
+            else:
+                print(f"  {C_GREEN}✓{C_RESET}  {spec.label} is on this Mac")
     else:
-        print(f"{C_DIM}  Kokoro TTS skipped (TTS disabled).{C_RESET}")
-    return True
+        print(f"{C_DIM}  Text-to-speech voice skipped (text-to-speech is off).{C_RESET}")
+
+    return ok or not required
 
 
-def _wait_for_service_ready(timeout: float = 180.0) -> bool:
-    """Wait until the restarted service reports that it can accept commands."""
-    deadline = time.monotonic() + timeout
+def _engine_problem_hint(engine_id: str) -> str:
+    """The command that fetches a managed model's files again, if it has one."""
+    try:
+        from whisper_voice.engines.status import engine_model_spec
+
+        spec = engine_model_spec(engine_id)
+    except Exception:
+        return ""
+    if spec is None or spec.ref.is_folder or not spec.repo:
+        return ""
+    name = engine_id
+    if engine_id == "mlx":
+        from whisper_voice.config import load_config
+        from whisper_voice.engines.mlx_catalog import find_mlx_model
+
+        model = find_mlx_model(str(load_config().mlx.model))
+        name = model.id if model is not None else "mlx"
+    return f"If its files are damaged, fetch them again with: wh models download {name}"
+
+
+def _wait_after_start() -> None:
+    """Return once a just-started service takes commands.
+
+    `wh start`, `wh restart` and `wh backend` used to return right after
+    asking launchd to start the service, so the next command in a script
+    raced the new process and reported "Service not running".
+    """
+    # launchd waits up to 10 s before it starts the service again, so 25 s
+    # without a process means it did not start.
+    if _wait_for_service_ready(notice_after=8.0, down_limit=25.0):
+        return
+    running, _ = _is_running()
+    if not running:
+        print(f"{C_RED}The service did not start. See: wh log{C_RESET}", file=sys.stderr)
+        sys.exit(1)
+    from .client import send_service_request
+
+    status = send_service_request({"action": "status"}, timeout=2.0) or {}
+    if not status.get("ready"):
+        # Up but not taking commands yet, for example while it downloads the
+        # speech model on a first start.
+        print(f"{C_DIM}  The service is still starting. Follow it with: wh log{C_RESET}")
+
+
+def _wait_for_service_ready(
+    timeout: float = 180.0,
+    notice_after: float | None = None,
+    down_limit: float | None = None,
+) -> bool:
+    """Wait until the restarted service reports that it can accept commands.
+
+    ``notice_after`` prints one line when the wait runs longer than that many
+    seconds, so a start that first downloads a model is not a silent pause.
+    ``down_limit`` stops the wait when no service process has been up for
+    that many seconds in a row: it is not starting, so there is nothing to
+    wait for.
+    """
+    started = time.monotonic()
+    deadline = started + timeout
     last_error = None
+    down_since = started
     while time.monotonic() < deadline:
+        if notice_after is not None and time.monotonic() - started >= notice_after:
+            print(f"{C_DIM}  Still starting. A missing speech model downloads first; follow it with: wh log{C_RESET}")
+            notice_after = None
         running, _ = _is_running()
         if not running:
+            if down_limit is not None and time.monotonic() - down_since >= down_limit:
+                return False
             time.sleep(0.5)
             continue
+        down_since = time.monotonic()
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(2.0)
@@ -903,6 +1047,11 @@ def _wait_for_service_ready(timeout: float = 180.0) -> bool:
                 if b"\n" in buf:
                     payload = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
                     if payload.get("ready") is True:
+                        problem = payload.get("problem")
+                        if problem:
+                            # The service is up but its engine is not usable.
+                            print(f"{C_YELLOW}  {problem}{C_RESET}", file=sys.stderr)
+                            return False
                         print(f"  {C_GREEN}Service ready{C_RESET}")
                         return True
         except Exception as exc:

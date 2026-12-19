@@ -4,6 +4,7 @@
 Configuration schema: constants, defaults, and dataclasses.
 """
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -26,6 +27,33 @@ VALID_HOTKEY_KEYS = frozenset({
 # Whisper's prompt parameter is meant for vocabulary hints only, not conversational context.
 DEFAULT_WHISPER_PROMPT = ""
 
+# Kokoro voice used when none is set. af_heart is the only voice Kokoro
+# grades A: warm, natural American English.
+DEFAULT_TTS_VOICE = "af_heart"
+
+# Speaking rate range for text-to-speech. 1.0 is the voice's natural pace;
+# outside this range Kokoro slurs (slow) or clips words (fast).
+TTS_SPEED_MIN = 0.5
+TTS_SPEED_MAX = 2.0
+
+
+def parse_tts_speed(value) -> float:
+    """Return ``value`` as a speaking rate, or raise ValueError with a readable reason."""
+    if isinstance(value, bool):
+        raise ValueError(f"Speed must be a number from {TTS_SPEED_MIN} to {TTS_SPEED_MAX}, got {value!r}.")
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"Speed must be a number from {TTS_SPEED_MIN} to {TTS_SPEED_MAX}, got {value!r}."
+        ) from None
+    if not math.isfinite(speed) or not TTS_SPEED_MIN <= speed <= TTS_SPEED_MAX:
+        raise ValueError(
+            f"Speed must be from {TTS_SPEED_MIN} to {TTS_SPEED_MAX} (1.0 is normal), got {value}."
+        )
+    return speed
+
+
 # Default configuration
 DEFAULT_CONFIG = """# Local Whisper Configuration
 # Edit this file to customize behavior
@@ -44,12 +72,15 @@ hold_threshold = 0.0
 
 [transcription]
 # Transcription engine: "parakeet_v3" (default, multilingual),
-# "qwen3_asr" (auto-detect), "whisperkit", or "apple_speech" (macOS 26+)
+# "qwen3_asr" (auto-detect), "mlx" (more on-device models), "whisperkit",
+# "apple_speech" (macOS 26+), or "remote" (a model hosted on another
+# machine or a cloud service)
 engine = "parakeet_v3"
 
 [parakeet_v3]
-# Parakeet-TDT model from mlx-community. v3 is multilingual (EN + 24 EU),
-# tops the HuggingFace Open ASR Leaderboard.
+# Parakeet-TDT model: a Hugging Face repo id (downloaded to
+# ~/.whisper/models) or the path of a folder that already holds the model.
+# The default v3 checkpoint covers English and 24 European languages.
 model = "mlx-community/parakeet-tdt-0.6b-v3"
 
 # Transcription timeout in seconds (0 = no limit)
@@ -78,7 +109,7 @@ local_attention_context_size = 256
 
 [qwen3_asr]
 # Higher-quality default. Use mlx-community/Qwen3-ASR-0.6B-bf16 for
-# lower memory use and latency.
+# lower memory use and latency. A folder path also works.
 model = "mlx-community/Qwen3-ASR-1.7B-bf16"
 
 # Use enabled Vocabulary replacement rules as model-native context/hotwords.
@@ -96,6 +127,32 @@ repetition_context_size = 100
 repetition_penalty = 1.2
 chunk_duration = 1200.0
 max_tokens = 0
+
+[mlx]
+# More on-device models through the MLX runtime. Used when
+# [transcription] engine = "mlx".
+#
+# model is one of:
+#   "fluid-speech-pro"        English and 24 European languages, most accurate
+#   "whisper-large-v3-turbo"  99 languages, including Persian
+#   "nemotron-unified"        smallest download, 25 European languages
+#   a Hugging Face repo id of an MLX speech-to-text model
+#   the path of a folder that already holds such a model
+model = "fluid-speech-pro"
+
+# Language code (en, de, fa, ...) or "auto". Models that cannot detect the
+# language need a code.
+language = "auto"
+
+# Let the model drop fillers and repeated words itself, when it can
+# (Fluid Speech Pro). Language-aware, unlike the English-only filler list.
+clean_mode = true
+
+# Pass enabled Vocabulary spellings to models that accept hints (Whisper).
+use_vocabulary = true
+
+# Transcription timeout in seconds (0 = no limit)
+timeout = 0
 
 [apple_speech]
 # SpeechTranscriber requires an explicit BCP-47 locale; it does not auto-detect.
@@ -142,6 +199,46 @@ temperature_fallback_count = 5
 
 # Prompt preset for transcription context ("none", "technical", "dictation", "custom")
 prompt_preset = "none"
+
+[remote]
+# A speech-to-text model hosted somewhere else: a cloud provider, a server on
+# your network, or another app on this Mac. Used only when
+# [transcription] engine = "remote". With a server that is not on this Mac,
+# each recording is uploaded to it.
+#
+# Server address. The base URL of an OpenAI-compatible API, for example
+# "https://api.openai.com/v1" or "http://192.168.1.20:8000/v1". A full
+# ".../audio/transcriptions" URL also works. https:// is required for servers
+# on the internet; http:// is accepted for this Mac and private addresses.
+base_url = ""
+
+# Model name exactly as the server expects it.
+model = ""
+
+# Which preset the address came from ("custom" when typed by hand).
+provider = "custom"
+
+# Language code (en, de, fa, ...) or "auto" to let the server detect it.
+language = "auto"
+
+# Optional spelling hints sent with each request (names, technical terms).
+prompt = ""
+
+# Also send enabled Vocabulary spellings as hints.
+use_vocabulary = true
+
+# Seconds to wait for the server to answer one request (0 = 120).
+timeout = 120
+
+# Largest upload the server accepts, in MB. Longer recordings are split.
+max_upload_mb = 24
+
+# Longest audio sent in one request, in seconds. Longer recordings are split
+# at a pause. 0 disables the time limit (the size limit still applies).
+max_chunk_seconds = 600
+
+# The API key is not stored in this file. Save it with `wh remote key` or in
+# Settings; it is kept in the macOS Keychain.
 
 [grammar]
 # Grammar correction backend: "apple_intelligence", "ollama", or "lm_studio"
@@ -279,11 +376,14 @@ paste_result = true
 
 [tts]
 # Text-to-Speech: select text in any app and press the shortcut to hear it read aloud.
-# Activating this downloads the Kokoro voice model (~170 MB) on first use and requires
+# Activating this downloads the Kokoro voice model (about 360 MB) on first use and requires
 # espeak-ng (system) plus en_core_web_sm (spaCy). Run ./setup.sh while enabled to
 # pre-fetch everything.
 enabled = false
 
+# Voice model: "kokoro" (Kokoro-82M, many languages, adjustable speed),
+# "phonon" (Phonon 31M, English, the fastest and lightest) or "ming"
+# (Ming-3.0 TTS 0.5B, the most natural, 7 languages, 3 GB download).
 provider = "kokoro"
 
 # Shortcut to trigger/stop speech (alt = Option key on macOS)
@@ -293,12 +393,31 @@ speak_shortcut = "alt+t"
 # Kokoro model from mlx-community (downloaded by setup.sh, runs fully offline)
 model = "mlx-community/Kokoro-82M-bf16"
 
-# Voice preset — prefix encodes language and gender:
-#   American female: af_heart, af_bella, af_nova, af_sky, af_sarah, af_nicole
-#   British female:  bf_alice, bf_emma (default)
-#   American male:   am_adam, am_echo, am_eric, am_liam
-#   British male:    bm_daniel, bm_george
-voice = "af_sky"
+# Voice preset. The prefix encodes language and gender (af = American female,
+# am = American male, bf = British female, bm = British male). The most
+# natural voices: af_heart (default), af_bella, af_nicole, bf_emma.
+# List every voice on this Mac with: wh whisper --voices
+voice = "af_heart"
+
+# Speaking rate: 1.0 is the voice's natural pace, 0.5 is half speed, 2.0 is
+# double. Allowed range 0.5 to 2.0. wh whisper --speed overrides it per call.
+speed = 1.0
+
+[phonon_tts]
+# Phonon 31M by Gradium (Apache 2.0): English, starts speaking at once.
+model = "gradium/phonon-31m-en"
+
+# One of the English voices, for example Easton, Zoey, Harper, Miles or Freya.
+# List them with: wh whisper --voices (while Phonon is the voice model)
+voice = "Easton"
+
+[ming_tts]
+# Ming-3.0 TTS 0.5B by inclusionAI (MIT): the most natural voice here.
+# English, German, Spanish, French, Korean, Japanese and Chinese.
+model = "mlx-community/Ming-3.0-tts-0.5B-bf16"
+
+# US_James, US_Emma, US_Stella, UK_George or UK_Charlotte.
+voice = "US_Emma"
 
 [replacements]
 # Apply text replacements after transcription (and grammar correction if enabled).
@@ -369,10 +488,34 @@ class Qwen3ASRConfig:
 
 
 @dataclass
+class MLXConfig:
+    """Models run through the general MLX speech runtime."""
+    model: str = "fluid-speech-pro"
+    language: str = "auto"
+    clean_mode: bool = True
+    use_vocabulary: bool = True
+    timeout: int = 0
+
+
+@dataclass
 class AppleSpeechConfig:
     """Apple SpeechTranscriber settings."""
     locale: str = "en-US"
     timeout: int = 0
+
+
+@dataclass
+class RemoteConfig:
+    """A transcription model hosted on another machine or service."""
+    base_url: str = ""
+    model: str = ""
+    provider: str = "custom"
+    language: str = "auto"
+    prompt: str = ""
+    use_vocabulary: bool = True
+    timeout: int = 120
+    max_upload_mb: int = 24
+    max_chunk_seconds: int = 600
 
 
 @dataclass
@@ -500,7 +643,22 @@ class TTSConfig:
 class KokoroTTSConfig:
     """Kokoro TTS provider configuration."""
     model: str = "mlx-community/Kokoro-82M-bf16"
-    voice: str = "af_sky"
+    voice: str = DEFAULT_TTS_VOICE
+    speed: float = 1.0
+
+
+@dataclass
+class PhononTTSConfig:
+    """Phonon TTS provider configuration."""
+    model: str = "gradium/phonon-31m-en"
+    voice: str = "Easton"
+
+
+@dataclass
+class MingTTSConfig:
+    """Ming-3.0 TTS provider configuration."""
+    model: str = "mlx-community/Ming-3.0-tts-0.5B-bf16"
+    voice: str = "US_Emma"
 
 
 @dataclass
@@ -531,8 +689,10 @@ class Config:
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     parakeet: ParakeetConfig = field(default_factory=ParakeetConfig)
     qwen3_asr: Qwen3ASRConfig = field(default_factory=Qwen3ASRConfig)
+    mlx: MLXConfig = field(default_factory=MLXConfig)
     apple_speech: AppleSpeechConfig = field(default_factory=AppleSpeechConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
+    remote: RemoteConfig = field(default_factory=RemoteConfig)
     grammar: GrammarConfig = field(default_factory=GrammarConfig)
     ollama: OllamaConfig = field(default_factory=OllamaConfig)
     apple_intelligence: AppleIntelligenceConfig = field(default_factory=AppleIntelligenceConfig)
@@ -544,5 +704,7 @@ class Config:
     shortcuts: ShortcutsConfig = field(default_factory=ShortcutsConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
     kokoro_tts: KokoroTTSConfig = field(default_factory=KokoroTTSConfig)
+    phonon_tts: PhononTTSConfig = field(default_factory=PhononTTSConfig)
+    ming_tts: MingTTSConfig = field(default_factory=MingTTSConfig)
     replacements: ReplacementsConfig = field(default_factory=ReplacementsConfig)
     dictation: DictationConfig = field(default_factory=DictationConfig)

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "local-whisper"
-version = "1.11.2"
-description = "Local macOS dictation with local transcription and grammar cleanup"
+version = "1.14.0"
+description = "macOS dictation that transcribes on your Mac, with optional remote models and grammar cleanup"
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"
 requires-python = ">=3.11,<3.13"
@@ -33,9 +33,12 @@ dependencies = [
     "pyobjc-framework-ApplicationServices>=12.2",
     "pyobjc-framework-Cocoa>=12.2",
     "pyobjc-framework-Quartz>=12.2",
-    "parakeet-mlx>=0.5.2",
-    "qwen3-asr-mlx==0.2.0",
-    "kokoro-mlx>=0.1.2",
+    "parakeet-mlx>=0.8.0",
+    # Runtime for the Model library and Qwen3-ASR engines and the Kokoro
+    # voice; imported when one of them is used.
+    "mlx-audio>=0.6.12",
+    # Gradium's runtime for the Phonon voice (numpy only).
+    "ptts>=0.9.0",
     "soundfile>=0.14.0",
     "misaki[en]>=0.9.4",
     # Kokoro/misaki pull pydantic through spaCy. Pydantic declares the

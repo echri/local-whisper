@@ -2,7 +2,9 @@
 # Copyright (c) 2025-2026 Soroush Yousefpour
 """Interactive config editor and config command."""
 
+import math
 import os
+import shutil
 import subprocess
 import sys
 
@@ -36,6 +38,69 @@ def _interactive_config() -> None:
         from whisper_voice.shortcuts import validate_shortcut
         return validate_shortcut(value)
 
+    def _validate_tts_voice(value: str):
+        from whisper_voice.tts.voices import VoiceError, check_voice, installed_voices
+
+        try:
+            available = installed_voices(_get("kokoro_tts", "model", "mlx-community/Kokoro-82M-bf16"))
+        except VoiceError:
+            return None  # Model not on disk yet: nothing to check against.
+        try:
+            check_voice(value.strip(), available)
+        except VoiceError as exc:
+            return str(exc)
+        return None
+
+    def _validate_named_voice(provider: str):
+        def check(value: str):
+            from whisper_voice.engines.status import phonon_voices_spec
+            from whisper_voice.tts.kokoro_tts import phonon_voices_in
+
+            path = phonon_voices_spec().load_path
+            if path is None:
+                return None  # Voices not on disk yet: nothing to check against.
+            if value.strip() not in phonon_voices_in(path):
+                return f"Unknown {provider.capitalize()} voice '{value.strip()}'. List them with: wh whisper --voices"
+            return None
+        return check
+
+    def _validate_tts_speed(value):
+        try:
+            parse_tts_speed(value)
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    def _validate_range(label: str, low: float, high: float | None = None):
+        """The loader's own limits: a value outside them is replaced by the
+        default when the service reads the config, so refuse it here."""
+        def check(value):
+            if not math.isfinite(value) or value < low or (high is not None and value > high):
+                limit = f"from {low:g} to {high:g}" if high is not None else f"{low:g} or more"
+                return f"{label} must be {limit}, got {value:g}."
+            return None
+        return check
+
+    def _validate_double_tap(value):
+        if not math.isfinite(value) or value <= 0:
+            return f"Double-tap must be more than 0 seconds, got {value:g}."
+        return None
+
+    def _validate_remote_url(value: str):
+        from whisper_voice.engines.remote_support import RemoteConfigError, resolve_endpoint
+
+        if not value.strip():
+            return None
+        try:
+            resolve_endpoint(value)
+        except RemoteConfigError as exc:
+            return str(exc)
+        return None
+
+    from whisper_voice.config.schema import DEFAULT_TTS_VOICE, TTS_SPEED_MAX, TTS_SPEED_MIN, parse_tts_speed
+    from whisper_voice.engines import ENGINE_REGISTRY
+    from whisper_voice.engines.mlx_catalog import mlx_model_ids
+
     _HOTKEY_OPTIONS = [
         "alt_r", "alt_l", "ctrl_r", "ctrl_l", "cmd_r", "cmd_l",
         "shift_r", "shift_l", "caps_lock",
@@ -44,18 +109,29 @@ def _interactive_config() -> None:
     ITEMS = [
         {"type": "header",  "label": "Recording"},
         {"type": "choice",  "label": "Hotkey",          "section": "hotkey",        "key": "key",                    "value": _get("hotkey", "key", "alt_r"),                         "options": _HOTKEY_OPTIONS},
-        {"type": "float",   "label": "Double-tap",       "section": "hotkey",        "key": "double_tap_threshold",   "value": _get("hotkey", "double_tap_threshold", 0.4),            "hint": "sec"},
-        {"type": "float",   "label": "Hold threshold",   "section": "hotkey",        "key": "hold_threshold",         "value": _get("hotkey", "hold_threshold", 0.0),                  "hint": "sec  0=double-tap"},
+        {"type": "float",   "label": "Double-tap",       "section": "hotkey",        "key": "double_tap_threshold",   "value": _get("hotkey", "double_tap_threshold", 0.4),            "hint": "sec", "validate": _validate_double_tap},
+        {"type": "float",   "label": "Hold threshold",   "section": "hotkey",        "key": "hold_threshold",         "value": _get("hotkey", "hold_threshold", 0.0),                  "hint": "sec  0=double-tap", "validate": _validate_range("Hold threshold", 0)},
         {"type": "header",  "label": "Transcription"},
-        {"type": "choice",  "label": "Engine",           "section": "transcription", "key": "engine",                 "value": _get("transcription", "engine", "parakeet_v3"),        "options": ["parakeet_v3", "qwen3_asr", "whisperkit", "apple_speech"]},
+        {"type": "choice",  "label": "Engine",           "section": "transcription", "key": "engine",                 "value": _get("transcription", "engine", "parakeet_v3"),        "options": list(ENGINE_REGISTRY)},
         {"type": "choice",  "label": "Qwen model",       "section": "qwen3_asr",     "key": "model",                  "value": _get("qwen3_asr", "model", "mlx-community/Qwen3-ASR-1.7B-bf16"), "options": ["mlx-community/Qwen3-ASR-1.7B-bf16", "mlx-community/Qwen3-ASR-0.6B-bf16"]},
         {"type": "bool",    "label": "Qwen vocabulary",  "section": "qwen3_asr",     "key": "use_vocabulary",         "value": _get("qwen3_asr", "use_vocabulary", True),              "hint": "context/hotwords"},
+        {"type": "choice",  "label": "Library model",    "section": "mlx",           "key": "model",                  "value": _get("mlx", "model", "fluid-speech-pro"),              "options": list(mlx_model_ids())},
+        {"type": "string",  "label": "Library language", "section": "mlx",           "key": "language",               "value": _get("mlx", "language", "auto"),                        "hint": "auto  en  de  fa"},
+        {"type": "bool",    "label": "Library clean",    "section": "mlx",           "key": "clean_mode",             "value": _get("mlx", "clean_mode", True),                        "hint": "model drops fillers"},
+        {"type": "header",  "label": "Remote server"},
+        {"type": "string",  "label": "Address",          "section": "remote",        "key": "base_url",               "value": _get("remote", "base_url", ""),                         "hint": "https://server/v1", "validate": _validate_remote_url},
+        {"type": "string",  "label": "Model",            "section": "remote",        "key": "model",                  "value": _get("remote", "model", "")},
+        {"type": "string",  "label": "Language",         "section": "remote",        "key": "language",               "value": _get("remote", "language", "auto"),                     "hint": "auto  en  de  fa"},
         {"type": "header",  "label": "Grammar"},
         {"type": "bool",    "label": "Enabled",          "section": "grammar",       "key": "enabled",                "value": _get("grammar", "enabled", False)},
         {"type": "choice",  "label": "Backend",          "section": "grammar",       "key": "backend",                "value": _get("grammar", "backend", "apple_intelligence"),       "options": ["apple_intelligence", "ollama", "lm_studio"]},
         {"type": "header",  "label": "Text to Speech"},
         {"type": "bool",    "label": "Enabled",          "section": "tts",           "key": "enabled",                "value": _get("tts", "enabled", False)},
-        {"type": "string",  "label": "Voice",            "section": "kokoro_tts",    "key": "voice",                  "value": _get("kokoro_tts", "voice", "af_sky"),                  "hint": "af_sky  bf_emma  am_adam"},
+        {"type": "choice",  "label": "Voice model",      "section": "tts",           "key": "provider",               "value": _get("tts", "provider", "kokoro"),                      "options": ["kokoro", "phonon", "ming"]},
+        {"type": "string",  "label": "Kokoro voice",     "section": "kokoro_tts",    "key": "voice",                  "value": _get("kokoro_tts", "voice", DEFAULT_TTS_VOICE),         "hint": "af_heart  af_bella  bf_emma  (wh whisper --voices)", "validate": _validate_tts_voice},
+        {"type": "string",  "label": "Phonon voice",     "section": "phonon_tts",    "key": "voice",                  "value": _get("phonon_tts", "voice", "Easton"),                  "hint": "Easton  Zoey  Harper  Miles  (wh whisper --voices)", "validate": _validate_named_voice("phonon")},
+        {"type": "choice",  "label": "Ming voice",       "section": "ming_tts",      "key": "voice",                  "value": _get("ming_tts", "voice", "US_Emma"),                   "options": ["US_Emma", "US_James", "US_Stella", "UK_Charlotte", "UK_George"]},
+        {"type": "float",   "label": "Speed",            "section": "kokoro_tts",    "key": "speed",                  "value": _get("kokoro_tts", "speed", 1.0),                       "hint": f"{TTS_SPEED_MIN}-{TTS_SPEED_MAX}  1.0=normal", "validate": _validate_tts_speed},
         {"type": "string",  "label": "Shortcut",         "section": "tts",           "key": "speak_shortcut",         "value": _get("tts", "speak_shortcut", "alt+t"),                 "validate": _validate_shortcut_value},
         {"type": "header",  "label": "UI"},
         {"type": "bool",    "label": "Auto-paste",       "section": "ui",            "key": "auto_paste",             "value": _get("ui", "auto_paste", False)},
@@ -63,7 +139,7 @@ def _interactive_config() -> None:
         {"type": "bool",    "label": "Sounds",           "section": "ui",            "key": "sounds_enabled",         "value": _get("ui", "sounds_enabled", True)},
         {"type": "bool",    "label": "Notifications",    "section": "ui",            "key": "notifications_enabled",  "value": _get("ui", "notifications_enabled", False)},
         {"type": "header",  "label": "Service"},
-        {"type": "int",     "label": "Idle unload",      "section": "service",       "key": "idle_unload_minutes",    "value": _get("service", "idle_unload_minutes", 20),             "hint": "min  0=never"},
+        {"type": "int",     "label": "Idle unload",      "section": "service",       "key": "idle_unload_minutes",    "value": _get("service", "idle_unload_minutes", 20),             "hint": "min  0=never", "validate": _validate_range("Idle unload", 0)},
         {"type": "header",  "label": "Shortcuts"},
         {"type": "bool",    "label": "Enabled",          "section": "shortcuts",     "key": "enabled",                "value": _get("shortcuts", "enabled", True)},
         {"type": "string",  "label": "Proofread",        "section": "shortcuts",     "key": "proofread",              "value": _get("shortcuts", "proofread", "ctrl+shift+g"),         "validate": _validate_shortcut_value},
@@ -79,8 +155,15 @@ def _interactive_config() -> None:
         {"type": "bool",    "label": "VAD",              "section": "audio",         "key": "vad_enabled",            "value": _get("audio", "vad_enabled", True)},
         {"type": "bool",    "label": "Noise reduction",  "section": "audio",         "key": "noise_reduction",        "value": _get("audio", "noise_reduction", True)},
         {"type": "bool",    "label": "Normalize",        "section": "audio",         "key": "normalize_audio",        "value": _get("audio", "normalize_audio", True)},
-        {"type": "float",   "label": "Pre-buffer",       "section": "audio",         "key": "pre_buffer",             "value": _get("audio", "pre_buffer", 0.0),                       "hint": "sec  0=off"},
+        {"type": "float",   "label": "Pre-buffer",       "section": "audio",         "key": "pre_buffer",             "value": _get("audio", "pre_buffer", 0.0),                       "hint": "sec  0=off", "validate": _validate_range("Pre-buffer", 0, 1)},
     ]
+
+    _SHORTCUT_NAMES = {
+        "speak_shortcut": "Read aloud",
+        "proofread": "Proofread",
+        "rewrite": "Rewrite",
+        "prompt_engineer": "Prompt engineer",
+    }
 
     selectable = [i for i, it in enumerate(ITEMS) if it["type"] != "header"]
     cursor  = [0]   # index into selectable
@@ -247,7 +330,8 @@ def _interactive_config() -> None:
         # Compute how many terminal lines the prompt + typed input occupied
         # so _render can move the cursor back to the right position.
         try:
-            cols = os.get_terminal_size(stdin_fd).columns
+            # A terminal that reports no size (some pty wrappers) gives 0.
+            cols = os.get_terminal_size(stdin_fd).columns or 80
         except OSError:
             cols = 80
         visible_len = len(prompt_text) + len(new_raw)
@@ -258,18 +342,33 @@ def _interactive_config() -> None:
             return ("", DM)
         try:
             if item["type"] == "float":
-                item["value"] = float(v)
+                new_value = float(v)
             elif item["type"] == "int":
-                item["value"] = int(v)
+                new_value = int(v)
             else:
-                item["value"] = v
+                new_value = v
         except ValueError:
             return ("invalid value", YL)
         validate = item.get("validate")
         if validate is not None:
-            error = validate(item["value"])
+            error = validate(new_value)
             if error:
+                # The row keeps the value that is still in the config.
                 return (str(error), YL)
+        if item.get("key") in _SHORTCUT_NAMES:
+            # The service ignores a combo that another action already uses,
+            # so refuse it here instead of reporting it saved.
+            from whisper_voice.shortcuts import normalize_shortcut
+
+            wanted = normalize_shortcut(new_value)
+            for other in ITEMS:
+                if other is item or other.get("key") not in _SHORTCUT_NAMES:
+                    continue
+                if wanted and normalize_shortcut(str(other["value"])) == wanted:
+                    return (f"{wanted} is already used by {_SHORTCUT_NAMES[other['key']]}.", YL)
+            # Same spelling the menu app saves ("Shift+Control+R" -> "ctrl+shift+r").
+            new_value = wanted
+        item["value"] = new_value
         return _saved_message(_save(item))
 
     msg, msg_color = "", DM
@@ -294,6 +393,14 @@ def _interactive_config() -> None:
         termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_tty)
         sys.stdout.write(f"{SHOW}\n")
         sys.stdout.flush()
+
+
+def _active_voice(data: dict) -> str:
+    """"Model, voice" of the read-aloud voice in a config.toml dict."""
+    provider = data.get("tts", {}).get("provider", "kokoro")
+    defaults = {"kokoro": ("kokoro_tts", "af_heart"), "phonon": ("phonon_tts", "Easton"), "ming": ("ming_tts", "US_Emma")}
+    section, default = defaults.get(provider, defaults["kokoro"])
+    return f"{provider}, {data.get(section, {}).get('voice', default)}"
 
 
 def cmd_config(args: list):
@@ -330,11 +437,11 @@ def cmd_config(args: list):
             print()
             print(f"  {C_DIM}Engine{C_RESET}      {engine_label}")
             print(f"  {C_DIM}Grammar{C_RESET}     {_on_off(data.get('grammar',{}).get('enabled',False))}  {C_DIM}{data.get('grammar',{}).get('backend','')}{C_RESET}")
-            print(f"  {C_DIM}TTS{C_RESET}         {_on_off(data.get('tts',{}).get('enabled',False))}  {C_DIM}{data.get('kokoro_tts',{}).get('voice','af_sky')}{C_RESET}")
+            print(f"  {C_DIM}TTS{C_RESET}         {_on_off(data.get('tts',{}).get('enabled',False))}  {C_DIM}{_active_voice(data)}{C_RESET}")
             idle = data.get("service", {}).get("idle_unload_minutes", 20)
             idle_label = "never" if idle == 0 else f"{idle}m"
             print(f"  {C_DIM}Idle unload{C_RESET} {C_GREEN}{idle_label}{C_RESET}")
-            print(f"  {C_DIM}Hotkey{C_RESET}      {data.get('hotkey',{}).get('key','alt_r').replace('_',' ')}")
+            print(f"  {C_DIM}Hotkey{C_RESET}      {str(data.get('hotkey',{}).get('key','alt_r')).replace('_',' ')}")
             print()
             print(f"  {C_DIM}{config_path}{C_RESET}")
             print()
@@ -343,11 +450,25 @@ def cmd_config(args: list):
         return
 
     if args[0] == "edit":
-        editor = os.environ.get("EDITOR", "open")
+        editor = os.environ.get("EDITOR", "").strip() or "open"
         if editor == "open":
             subprocess.run(["open", str(config_path)])
-        else:
-            os.execvp(editor, [editor, str(config_path)])
+            return
+        # $EDITOR often carries arguments ("code -w", "subl -w").
+        import shlex
+
+        try:
+            command = shlex.split(editor)
+        except ValueError:
+            command = []
+        if not command or shutil.which(command[0]) is None:
+            print(
+                f"{C_RED}$EDITOR is set to '{editor}', which is not a command on this Mac.{C_RESET}\n"
+                f"{C_DIM}Open the file yourself: {config_path}{C_RESET}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        os.execvp(command[0], [*command, str(config_path)])
         return
 
     if args[0] == "path":

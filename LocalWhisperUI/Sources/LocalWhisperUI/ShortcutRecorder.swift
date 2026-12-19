@@ -42,7 +42,7 @@ enum ShortcutSpec {
 
     static func combo(from event: NSEvent) -> (combo: String, error: String?)? {
         guard let key = keycodeNames[event.keyCode] else {
-            return (combo: "", error: "That key can't be used — pick a-z, 0-9, F1-F12, or common punctuation.")
+            return (combo: "", error: "That key can't be used. Pick a-z, 0-9, F1-F12, or common punctuation.")
         }
         var modifiers: [String] = []
         let flags = event.modifierFlags
@@ -52,10 +52,10 @@ enum ShortcutSpec {
         if flags.contains(.command) { modifiers.append("cmd") }
 
         if modifiers.isEmpty && !functionKeys.contains(key) {
-            return (combo: "", error: "Add a modifier (⌃⌥⇧⌘) — a bare \"\(key.uppercased())\" would hijack normal typing.")
+            return (combo: "", error: "Add a modifier (⌃⌥⇧⌘). A bare \"\(key.uppercased())\" would take over normal typing.")
         }
         if modifiers == ["cmd"] && reservedBareCmdKeys.contains(key) {
-            return (combo: "", error: "⌘\(key.uppercased()) is reserved by macOS and apps — add ⌃ or ⌥ to the combo.")
+            return (combo: "", error: "⌘\(key.uppercased()) is used by macOS and apps. Add ⌃ or ⌥ to the combo.")
         }
         return (combo: canonicalCombo(modifiers: modifiers, key: key), error: nil)
     }
@@ -87,6 +87,11 @@ enum ShortcutCaptureCoordinator {
 
 struct ShortcutRecorderField: View {
     let title: String
+    /// The title as VoiceOver says it: "Speak shortcut" stays as it is,
+    /// "Proofread" becomes "Proofread shortcut".
+    private var spokenTitle: String {
+        title.lowercased().hasSuffix("shortcut") ? title : "\(title) shortcut"
+    }
     let description: String
     let icon: String
     let tint: Color
@@ -138,11 +143,12 @@ struct ShortcutRecorderField: View {
                     .foregroundStyle(tint)
                     .symbolRenderingMode(.hierarchical)
                     .frame(width: 18)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(Theme.Typography.bodyEmphasized)
                     Text(description)
                         .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.TextColor.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: Theme.Spacing.s)
@@ -171,7 +177,8 @@ struct ShortcutRecorderField: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
                 .fixedSize()
                 .accessibilityLabel("\(title) shortcut options")
             }
@@ -194,11 +201,11 @@ struct ShortcutRecorderField: View {
                         .foregroundStyle(Theme.Tone.danger.color)
                     Text("Press shortcut…")
                         .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.TextColor.secondary)
                 } else if value.isEmpty {
                     Text("Off")
                         .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.TextColor.secondary)
                 } else {
                     ForEach(Array(KeyboardGlyph.tokens(for: value).enumerated()), id: \.offset) { _, token in
                         KeyCap(label: token)
@@ -226,8 +233,8 @@ struct ShortcutRecorderField: View {
               : "Click, then press the new key combination.")
         .accessibilityLabel(
             value.isEmpty
-                ? "\(title) shortcut, off. Activate to record a new shortcut."
-                : "\(title) shortcut, currently \(KeyboardGlyph.display(value)). Activate to record a new shortcut."
+                ? "\(spokenTitle), off. Activate to record a new shortcut."
+                : "\(spokenTitle), currently \(KeyboardGlyph.display(value)). Activate to record a new shortcut."
         )
     }
 
@@ -243,10 +250,10 @@ struct ShortcutRecorderField: View {
         // Auto-stop BEFORE the service's 30s capture watchdog expires, so
         // interception can never silently re-arm under a live recorder.
         captureTimeout = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            try? await Task.sleep(for: .seconds(25))
             guard !Task.isCancelled else { return }
             stopRecording()
-            errorText = "Recording timed out — click the field to try again."
+            errorText = "Recording timed out. Click the field to try again."
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             handle(event: event)
@@ -284,7 +291,7 @@ struct ShortcutRecorderField: View {
         let combo = parsed.combo
         if let keyPart = combo.split(separator: "+").last.map(String.init),
            let owner = blockedKeysProvider()[keyPart] {
-            errorText = "\(keyPart.uppercased()) is your \(owner) — any combo on that key would be intercepted before it could fire."
+            errorText = "\(keyPart.uppercased()) is your \(owner), so any combo on that key would be caught before it could fire."
             return
         }
         if let owner = conflictsProvider()[combo], !combo.isEmpty, combo != value {

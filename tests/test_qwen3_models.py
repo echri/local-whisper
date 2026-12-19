@@ -91,26 +91,37 @@ def test_reload_config_reloads_active_qwen_model_when_only_model_changes(monkeyp
     assert responses[-1]["engine_switching"] is True
 
 
-def test_qwen_engine_marks_the_loaded_variant_warmed(monkeypatch):
+def test_qwen_engine_marks_the_loaded_variant_warmed(monkeypatch, tmp_path):
     import whisper_voice.engines.qwen3_asr as qwen_mod
 
     model_id = "mlx-community/Qwen3-ASR-0.6B-bf16"
+    local_folder = tmp_path / "qwen3-0.6b"
     marked = []
 
     class FakeModel:
-        def warm_up(self):
-            return None
+        def generate(self, audio, **kwargs):
+            return SimpleNamespace(text="")
 
-    class FakeQwen3ASR:
-        @staticmethod
-        def from_pretrained(loaded_model):
-            assert loaded_model == model_id
-            return FakeModel()
+    def fake_load_model(loaded_model, model_type=None):
+        # Loaded from the folder on disk, never by repo id.
+        assert loaded_model == str(local_folder)
+        assert model_type == "qwen3_asr"
+        return FakeModel()
 
+    monkeypatch.setattr(
+        qwen_mod,
+        "engine_model_load_path",
+        lambda engine, model=None: local_folder if (engine, model) == ("qwen3_asr", model_id) else None,
+    )
+
+    # The whole package path is stubbed, so the test never imports the real
+    # MLX runtime.
+    monkeypatch.setitem(sys.modules, "mlx_audio", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "mlx_audio.stt", SimpleNamespace())
     monkeypatch.setitem(
         sys.modules,
-        "qwen3_asr_mlx",
-        SimpleNamespace(Qwen3ASR=FakeQwen3ASR),
+        "mlx_audio.stt.utils",
+        SimpleNamespace(load_model=fake_load_model),
     )
     monkeypatch.setattr(
         qwen_mod,

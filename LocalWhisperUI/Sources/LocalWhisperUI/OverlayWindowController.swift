@@ -60,7 +60,7 @@ final class OverlayWindowController {
         guard appState.connectionState == .disconnected, appState.phase != .idle else { return }
         disconnectGraceTask?.cancel()
         disconnectGraceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(for: .seconds(3))
             guard let self, !Task.isCancelled else { return }
             if self.appState.connectionState != .connected && self.appState.phase != .idle {
                 self.appState.phase = .idle
@@ -89,9 +89,10 @@ final class OverlayWindowController {
 
     private func createPanel() -> NSPanel {
         // Sized to fit the pill plus shadow margin. The OverlayView is a
-        // fixed-size capsule (290 × 46) and we leave room for the drop shadow.
+        // 290-wide capsule, 46 tall, growing to about 66 for a three-line
+        // error; the rest is room for the drop shadow.
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 340, height: 90),
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 110),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: true
@@ -162,6 +163,7 @@ final class OverlayWindowController {
         switch phase {
         case .done, .error:
             armSafetyHide(after: 6.0)
+            announce(phase)
         default:
             break
         }
@@ -235,9 +237,24 @@ final class OverlayWindowController {
         panel.alphaValue = appState.config.ui.overlayOpacity
     }
 
+    /// The pill ignores the mouse and never takes focus, so VoiceOver users
+    /// hear results through an announcement instead.
+    private func announce(_ phase: AppPhase) {
+        let text: String
+        switch phase {
+        case .done:
+            text = appState.doneStatusText.isEmpty ? "Copied" : appState.doneStatusText
+        case .error:
+            text = appState.statusText.isEmpty ? "Something went wrong" : appState.statusText
+        default:
+            return
+        }
+        AccessibilityNotification.Announcement(text).post()
+    }
+
     private func armSafetyHide(after seconds: Double) {
         safetyHideTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled else { return }
             // Only retreat if we're still in a terminal phase (no new
             // recording started in the meantime).

@@ -26,7 +26,7 @@ from .constants import (
     LOG_FILE,
     get_install_method,
 )
-from .doctor import _update_models, cmd_doctor, cmd_update
+from .doctor import _update_models, _wait_after_start, cmd_doctor, cmd_update
 from .editor import cmd_config
 from .history import cmd_export, cmd_stats
 from .lifecycle import (
@@ -39,6 +39,8 @@ from .lifecycle import (
     cmd_status,
     cmd_stop,
 )
+from .models import cmd_models
+from .remote import cmd_remote
 from .settings import cmd_backend, cmd_engine, cmd_replace
 
 
@@ -53,13 +55,18 @@ def _print_help():
             ("wh log",             "Tail service log"),
         ]),
         ("Voice", [
-            ("wh whisper \"text\" [--voice N]", "Speak text aloud via Kokoro TTS (accepts stdin)"),
+            ("wh whisper \"text\" [--voice N] [--speed X]", "Speak text aloud via Kokoro TTS (accepts stdin)"),
+            ("wh whisper \"text\" --output FILE|-", "Write the speech as a WAV file (24 kHz mono 16-bit), - for stdout"),
+            ("wh whisper --voices", "List the Kokoro voices on this Mac"),
             ("wh listen [secs] [--raw]", "Record from mic, output transcription (0 = until Ctrl+C)"),
             ("wh transcribe <file> [--raw]", "Transcribe an audio file"),
         ]),
         ("Settings", [
             ("wh engine [name]",   "Show or switch transcription engine"),
             ("wh engine qwen3_asr [1.7b|0.6b]", "Switch Qwen3-ASR and choose model size"),
+            ("wh engine mlx [model]", "Switch to a model from the library (see wh models)"),
+            ("wh models [download|remove NAME]", "Show where each model lives, download or remove one"),
+            ("wh remote [set|preset|key|test|use]", "Use a model hosted on a server or cloud service"),
             ("wh backend [name]",  "Show or switch grammar backend"),
             ("wh replace [add|remove|on|off|import FILE]", "Manage replacement rules"),
             ("wh config [show|edit|path]", "Interactive config editor, open in $EDITOR, or print path"),
@@ -242,8 +249,33 @@ def _request_permissions() -> bool:
     return ax_ok and mic_ok
 
 
+def _confirm_uninstall() -> bool:
+    """Say what will be deleted and ask first. Anything but yes keeps it all."""
+    whisper_dir = Path.home() / ".whisper"
+    if whisper_dir.exists():
+        history = whisper_dir / "history"
+        entries = len(list(history.glob("*.txt"))) if history.is_dir() else 0
+        print(f"  This deletes {C_BOLD}~/.whisper{C_RESET}: settings, downloaded models,")
+        print(f"  logs, and your transcription history ({entries} saved), with its recordings.")
+        print(f"  {C_DIM}To keep the history, copy it first: wh export{C_RESET}")
+    else:
+        print("  This removes the background service and the wh alias.")
+    try:
+        answer = input("  Uninstall Local Whisper? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("  Nothing was removed.")
+        return False
+    print()
+    return True
+
+
 def cmd_uninstall():
     """Completely remove Local Whisper: stop service, LaunchAgent, config, logs, zshrc alias."""
+    if not _confirm_uninstall():
+        return
     is_brew = get_install_method() == INSTALL_BREW
 
     if is_brew:
@@ -374,11 +406,13 @@ def cli_main():
     if cmd == "status":
         cmd_status()
     elif cmd == "start":
-        cmd_start()
+        if cmd_start():
+            _wait_after_start()
     elif cmd == "stop":
         cmd_stop()
     elif cmd == "restart":
         cmd_restart()
+        _wait_after_start()
     elif cmd == "build":
         cmd_build()
     elif cmd == "whisper":
@@ -391,6 +425,10 @@ def cli_main():
         cmd_backend(rest)
     elif cmd == "engine":
         cmd_engine(rest)
+    elif cmd == "remote":
+        cmd_remote(rest)
+    elif cmd == "models":
+        cmd_models(rest)
     elif cmd == "replace":
         cmd_replace(rest)
     elif cmd == "config":

@@ -80,4 +80,36 @@ def build_vocabulary_context(
     )
 
 
-__all__ = ["MAX_CONTEXT_CHARS", "VocabularyContext", "build_vocabulary_context"]
+def build_term_list(rules: Mapping[object, object], *, max_chars: int = 800) -> str:
+    """Preferred spellings as a short comma list, for models that take hints.
+
+    Whisper-style prompts are capped at a couple of hundred tokens, so this is
+    the bare terms without the spoken forms. The list ends with a full stop:
+    Whisper copies the style of its prompt, and a prompt that trails off
+    without one makes it drop sentence-ending punctuation and capitals from
+    the transcription.
+    """
+    seen: set[str] = set()
+    terms: list[str] = []
+    for preferred in rules.values():
+        term = _single_line(preferred)
+        if term and term.casefold() not in seen:
+            seen.add(term.casefold())
+            terms.append(term)
+    out = ""
+    for term in sorted(terms, key=str.casefold):
+        candidate = f"{out}, {term}" if out else term
+        if len(candidate) + 1 > max_chars:
+            break
+        out = candidate
+    if out and out[-1] not in ".!?":
+        out += "."
+    return out
+
+
+__all__ = [
+    "MAX_CONTEXT_CHARS",
+    "VocabularyContext",
+    "build_term_list",
+    "build_vocabulary_context",
+]

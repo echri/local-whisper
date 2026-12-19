@@ -12,6 +12,7 @@ audio, or transcription history.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -97,7 +98,7 @@ def _packages_section() -> str:
     lines = ["## Python packages", ""]
     packages = [
         "sounddevice", "numpy", "pynput", "pyobjc-framework-AVFoundation",
-        "qwen3_asr_mlx", "kokoro_mlx", "requests", "soundfile", "misaki",
+        "mlx_audio", "requests", "soundfile", "misaki",
         "apple_fm_sdk",
     ]
     for pkg in packages:
@@ -114,7 +115,7 @@ def _log_tail_section() -> str:
         lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
     except Exception as e:
         return f"## Log tail\n\n_(could not read log: {e})_"
-    tail = [_redact_log_line(line) for line in lines[-60:]]
+    tail = _redact_log_lines([_ANSI_RE.sub("", line) for line in lines[-60:]])
     block = "\n".join(tail)
     return "## Log tail (last 60 lines, transcription snippets redacted)\n\n```\n" + block + "\n```"
 
@@ -125,7 +126,13 @@ def _log_tail_section() -> str:
 _REDACT_MARKERS = (
     "Raw:", "Copied:", "Pasted:", "Retry:",
     "Segment:", "Fixed:", "TTS: speaking",
+    "Stripped hallucination", "Rejected as hallucination",
+    "Long session chunk", "Recovery: restored",
 )
+
+
+# The service log is colored for `wh log`; a pasted report must be plain text.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _redact_log_line(line: str) -> str:
@@ -134,6 +141,75 @@ def _redact_log_line(line: str) -> str:
         if idx != -1:
             return line[: idx + len(marker)] + " <redacted>"
     return line
+
+
+# A service log entry: two spaces, the time, two spaces, a status symbol.
+# ("  17:34:01  ✓  ..."). Strict on purpose: a dictated line that merely
+# starts with a time must not pass for an entry.
+_LOG_ENTRY_RE = re.compile(r"^  \d{2}:\d{2}:\d{2}  \S+  ")
+_TRACEBACK_START = "Traceback (most recent call last):"
+_TRACEBACK_FRAME_RE = re.compile(r'^\s+File ".*", line \d+')
+# The last line of a traceback names an exception class. Anything else in
+# that place is not kept, so a dictated "Note: ..." cannot pass for one.
+_EXCEPTION_NAME_RE = re.compile(
+    r"^[A-Za-z_][\w.]*(?:Error|Exception|Warning|Interrupt|Exit|Iteration|Timeout|Failure)$"
+)
+
+
+def _redact_log_lines(lines: list[str]) -> list[str]:
+    """Redact transcript text, including the lines a multi-line one ran onto.
+
+    Logs written before entries were kept to one line continue a dictation
+    with line breaks on lines that have no time and no marker. Those lines
+    are dropped until the next entry starts. The tail may also begin in the
+    middle of such an entry, so unmarked lines before the first entry go too.
+
+    A Python traceback is kept even there, since a crash right after a
+    dictation is what the report is for. Inside a transcript only lines with
+    the exact shape of a traceback survive: each ``File "...", line N`` frame,
+    the one source line under it, and the exception's name. Its message is
+    redacted because it can quote the text being processed, and anything
+    else is dropped.
+    """
+    out: list[str] = []
+    in_transcript = True
+    in_traceback = False
+    after_frame = False
+    saw_frame = False
+    for line in lines:
+        if _LOG_ENTRY_RE.match(line):
+            redacted = _redact_log_line(line)
+            in_transcript = redacted != line
+            in_traceback = False
+            out.append(redacted)
+        elif line.rstrip() == _TRACEBACK_START:
+            in_traceback = True
+            after_frame = False
+            saw_frame = False
+            out.append(line)
+        elif in_traceback and not in_transcript:
+            # Not transcript territory: keep the traceback as it is.
+            out.append(line)
+            if line[:1] not in (" ", "\t"):
+                in_traceback = False
+        elif in_traceback:
+            if _TRACEBACK_FRAME_RE.match(line):
+                out.append(line)
+                after_frame = True
+                saw_frame = True
+            elif after_frame and line[:1] in (" ", "\t"):
+                out.append(line)  # the source line under a frame
+                after_frame = False
+            else:
+                after_frame = False
+                if line[:1] not in (" ", "\t"):
+                    in_traceback = False
+                    name, colon, _message = line.partition(":")
+                    if saw_frame and _EXCEPTION_NAME_RE.match(name.strip()):
+                        out.append(f"{name}: <redacted>" if colon else name)
+        elif not in_transcript:
+            out.append(line)
+    return out
 
 
 # ---------------------------------------------------------------------------

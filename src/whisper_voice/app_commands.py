@@ -2,12 +2,37 @@
 # Copyright (c) 2025-2026 Soroush Yousefpour
 """Commands mixin: CLI command socket handlers (whisper, listen, transcribe)."""
 
+import base64
+import io
+import shutil
+import subprocess
 import threading
+import wave
 from pathlib import Path
 
 import numpy as np
 
-from .utils import is_hallucination, strip_hallucination_lines
+from .app_pipeline import NO_SPEECH
+from .long_session import gap_marker
+
+# Command options this service supports (answered by the "capabilities" action).
+SERVICE_FEATURES = ("whisper_output", "whisper_speed")
+
+# Raw WAV bytes per "audio" frame on the command socket (base64 makes each
+# JSON line about 350 KB).
+_AUDIO_FRAME_BYTES = 256 * 1024
+
+
+def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
+    """Encode mono float32 samples as a 16-bit PCM WAV file."""
+    pcm = (np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0) * 32767.0).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(int(sample_rate))
+        wav.writeframes(pcm.tobytes())
+    return buf.getvalue()
 
 
 class CommandsMixin:
@@ -33,6 +58,10 @@ class CommandsMixin:
             self._cmd_transcribe(request, send, stop_event)
         elif action == "status":
             self._cmd_status(send)
+        elif action == "capabilities":
+            # Options this service understands, so a newer CLI can refuse
+            # instead of having them ignored by an older service.
+            send({"type": "done", "success": True, "features": list(SERVICE_FEATURES)})
         elif action == "reload_config":
             self._cmd_reload_config(send)
         elif action == "stop":
@@ -135,49 +164,130 @@ class CommandsMixin:
             "busy": bool(self._busy),
             "recording": bool(self.recorder.recording),
             "engine": self.config.transcription.engine,
+            # Set while the engine cannot transcribe (model missing, load
+            # failed, server unreachable).
+            "problem": getattr(self, "_engine_problem", "") or None,
         })
 
     def _cmd_whisper(self, request: dict, send: callable, stop_event: threading.Event):
-        """Speak text aloud via TTS."""
+        """Speak text aloud via TTS, or send it back as a WAV file.
+
+        Request keys: ``text``; optional ``voice``, ``speed`` (TTS_SPEED_MIN
+        to TTS_SPEED_MAX, default [kokoro_tts] speed) and ``output``. With
+        ``output="wav"`` nothing plays: the service answers with ``audio``
+        frames (base64 pieces of one WAV file, mono 16-bit PCM at 24 kHz)
+        followed by ``done``.
+        """
+        from .config import parse_tts_speed
+
         if self._touch_model_activity() is False:
-            send({"type": "error", "message": "Model reload failed"})
+            send({"type": "error", "message": self._reload_failure_message()})
             return
-        text = request.get("text", "").strip()
-        if not text:
+        text = request.get("text", "")
+        if not isinstance(text, str) or not text.strip():
             send({"type": "error", "message": "No text provided"})
+            return
+        text = text.strip()
+        # Kokoro turns text like "..." into a short breath; refuse instead.
+        if not any(ch.isalnum() for ch in text):
+            send({"type": "error", "message": "The text has no words to speak."})
+            return
+
+        output = request.get("output") or None
+        if output not in (None, "wav"):
+            send({"type": "error", "message": f"Unknown output format {output!r}. The only format is \"wav\"."})
+            return
+        from .tts import active_tts_settings
+
+        provider_id, model_id, default_voice, default_speed = active_tts_settings(self.config)
+        voice = request.get("voice") or default_voice
+        if not isinstance(voice, str):
+            send({"type": "error", "message": f"The voice must be a voice name, for example {default_voice}."})
+            return
+        voice = voice.strip()
+        speed = request.get("speed")
+        try:
+            speed = parse_tts_speed(default_speed if speed is None else speed)
+        except ValueError as e:
+            send({"type": "error", "message": str(e)})
             return
 
         if not self.config.tts.enabled:
-            send({"type": "error", "message": "TTS is disabled in config"})
+            send({
+                "type": "error",
+                "message": "Text-to-speech is off. Turn it on in Settings > Voice, or with: wh config",
+            })
             return
 
         send({"type": "started", "action": "whisper"})
 
+        own_provider = None
         try:
             # Get or create TTS provider (reuse from TTS processor if available)
             if self._tts_processor:
                 provider = self._tts_processor.get_provider()
             else:
                 from .tts import create_tts_provider
-                provider = create_tts_provider(self.config.tts.provider)
+                provider = own_provider = create_tts_provider(self.config.tts.provider)
                 provider.start()
 
             if provider is None:
-                send({"type": "error", "message": "TTS provider unavailable"})
+                send({"type": "error", "message": "The text-to-speech provider could not start. See: wh log"})
                 return
 
-            voice = request.get("voice") or self.config.kokoro_tts.voice
-            provider.refresh(self.config.kokoro_tts.model)
-            provider.speak(text, stop_event, speaker=voice)
+            provider.refresh(model_id)
+            if not provider.ensure_loaded(model_id):
+                send({
+                    "type": "error",
+                    "message": getattr(provider, "last_error", "")
+                    or f"The text-to-speech voice is not ready. Download it with: wh models download {provider_id}",
+                })
+                return
 
+            if output == "wav":
+                rendered = provider.render(text, stop_event, speaker=voice, speed=speed)
+                if rendered is None or stop_event.is_set():
+                    send({"type": "error", "message": "Stopped before the audio was complete."})
+                    return
+                audio, sample_rate = rendered
+                wav = _wav_bytes(audio, sample_rate)
+                for i in range(0, len(wav), _AUDIO_FRAME_BYTES):
+                    send({"type": "audio", "data": base64.b64encode(wav[i:i + _AUDIO_FRAME_BYTES]).decode("ascii")})
+                send({
+                    "type": "done",
+                    "success": True,
+                    "format": "wav",
+                    "sample_rate": sample_rate,
+                    "channels": 1,
+                    "sample_width": 2,
+                    "duration": round(len(audio) / sample_rate, 3),
+                    "bytes": len(wav),
+                })
+                return
+
+            provider.speak(text, stop_event, speaker=voice, speed=speed)
+            if stop_event.is_set():
+                send({"type": "error", "message": "Stopped before the speech finished."})
+                return
             send({"type": "done", "success": True})
         except Exception as e:
-            send({"type": "error", "message": str(e)})
+            send({"type": "error", "message": str(e) or type(e).__name__})
+        finally:
+            # A provider made just for this request holds a loaded model.
+            if own_provider is not None:
+                try:
+                    own_provider.close()
+                except Exception:
+                    pass
+
+    def _reload_failure_message(self) -> str:
+        """Why the speech model could not be loaded, for the CLI."""
+        return getattr(self, "_engine_problem", "") or "Model reload failed"
 
     def _cmd_listen(self, request: dict, send: callable, stop_event: threading.Event):
         """Record from microphone, transcribe, and return text."""
         if self._touch_model_activity() is False:
-            send({"type": "error", "message": "Model reload failed"})
+            send({"type": "error", "message": self._reload_failure_message()})
             return
         with self._state_lock:
             if self._busy or self.recorder.recording:
@@ -219,7 +329,9 @@ class CommandsMixin:
                 return
 
             # Process audio
-            processed = self.audio_processor.process(audio, self.config.audio.sample_rate)
+            processed = self.audio_processor.process(
+                audio, self.config.audio.sample_rate, config=self.config
+            )
             if not processed.has_speech:
                 send({"type": "error", "message": "No speech detected"})
                 return
@@ -233,19 +345,29 @@ class CommandsMixin:
                     segments=processed.segments,
                 )
 
-            # Transcribe
+            # Transcribe under the same watchdog and filter as dictation. A
+            # failed part leaves a visible gap instead of vanishing.
             all_text = []
-            for seg in segments:
+            first_error = None
+            transcribed = 0
+            for i, seg in enumerate(segments):
                 path = self.backup.save_processed_audio(seg)
-                if not path:
+                text, err = (
+                    self._transcribe_and_validate(path, show_status=False)
+                    if path else (None, "Could not save audio")
+                )
+                if err == NO_SPEECH:
                     continue
-                text, err = self.transcriber.transcribe(path)
                 if err or not text:
+                    first_error = first_error or err or "Transcription failed"
+                    all_text.append(gap_marker(i, len(segments)))
                     continue
-                cleaned, _ = strip_hallucination_lines(text)
-                if cleaned and not is_hallucination(cleaned):
-                    all_text.append(cleaned)
+                all_text.append(text)
+                transcribed += 1
 
+            if first_error and not transcribed:
+                send({"type": "error", "message": first_error})
+                return
             raw_text = " ".join(all_text) if all_text else None
             if not raw_text:
                 send({"type": "error", "message": "No speech detected"})
@@ -284,10 +406,34 @@ class CommandsMixin:
 
             self._reset_to_idle()
 
+    def _file_has_speech(self, path: Path) -> bool:
+        """Run the dictation speech check on an audio file of any format.
+
+        A file that cannot be decoded here is passed on as speech: the engine
+        reads it on its own and reports its own error.
+        """
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return True
+        rate = 16000
+        try:
+            result = subprocess.run(
+                [ffmpeg, "-nostdin", "-v", "error", "-i", str(path),
+                 "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"],
+                capture_output=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if result.returncode != 0 or not result.stdout:
+            return True
+        audio = np.frombuffer(result.stdout, dtype=np.float32)
+        return bool(self.audio_processor._detect_speech(audio, rate))
+
     def _cmd_transcribe(self, request: dict, send: callable, stop_event: threading.Event):
         """Transcribe an audio file."""
         if self._touch_model_activity() is False:
-            send({"type": "error", "message": "Model reload failed"})
+            send({"type": "error", "message": self._reload_failure_message()})
             return
         file_path = request.get("path", "").strip()
         if not file_path:
@@ -313,14 +459,21 @@ class CommandsMixin:
         send({"type": "started", "action": "transcribe"})
 
         try:
-            raw_text, err = self.transcriber.transcribe(str(path))
-            if err or not raw_text:
-                send({"type": "error", "message": err or "No speech detected"})
-                return
-
-            cleaned, _ = strip_hallucination_lines(raw_text)
-            if not cleaned or is_hallucination(cleaned):
+            # Whisper-family engines write a stock phrase ("Thank you.") for a
+            # file with no speech, and Whisper turbo does not flag it as
+            # silence. Dictation checks for speech before transcribing; a file
+            # gets the same check before those engines see it.
+            if (
+                getattr(self.transcriber, "hallucination_prone", False)
+                and self.config.audio.vad_enabled
+                and not self._file_has_speech(path)
+            ):
                 send({"type": "error", "message": "No speech detected"})
+                return
+            cleaned, err = self._transcribe_and_validate(str(path), show_status=False)
+            if err or not cleaned:
+                message = "No speech detected" if err in (None, NO_SPEECH) else err
+                send({"type": "error", "message": message})
                 return
 
             # `wh transcribe` points at an arbitrary audio file, so the speaker

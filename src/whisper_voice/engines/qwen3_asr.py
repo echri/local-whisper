@@ -3,7 +3,7 @@
 """
 Qwen3-ASR transcription engine for Local Whisper.
 
-Uses qwen3-asr-mlx to run Qwen3-ASR locally via MLX, supporting up to 20 minutes
+Uses mlx-audio to run Qwen3-ASR locally via MLX, supporting up to 20 minutes
 of audio natively without chunking. Language detection is handled by the model.
 """
 
@@ -13,10 +13,11 @@ import time
 from pathlib import Path
 
 from ..config import get_config
+from ..mlx_memory import limit_buffer_cache
 from ..utils import log
 from .base import TranscriptionEngine
 from .qwen3_models import DEFAULT_QWEN3_ASR_MODEL
-from .status import mark_engine_model_warmed
+from .status import engine_model_load_path, mark_engine_model_warmed
 
 _DEFAULT_MODEL = DEFAULT_QWEN3_ASR_MODEL
 
@@ -38,7 +39,7 @@ def _quick_duration(path: str) -> float | None:
 
 
 class Qwen3ASREngine(TranscriptionEngine):
-    """Transcription engine backed by Qwen3-ASR via qwen3-asr-mlx."""
+    """Transcription engine backed by Qwen3-ASR via mlx-audio."""
 
     _LEAK_LOG_THRESHOLD = 2
 
@@ -46,6 +47,7 @@ class Qwen3ASREngine(TranscriptionEngine):
         self._model = None
         self._timeout = 0
         self._leaked_workers = 0
+        self.last_error = ""
 
     @property
     def name(self) -> str:
@@ -61,23 +63,38 @@ class Qwen3ASREngine(TranscriptionEngine):
         model_name = getattr(qwen_cfg, "model", _DEFAULT_MODEL) if qwen_cfg else _DEFAULT_MODEL
         self._timeout = getattr(qwen_cfg, "timeout", 0) if qwen_cfg else 0
 
+        model_path = engine_model_load_path("qwen3_asr", model_name)
+        if model_path is None:
+            self.last_error = "The Qwen3-ASR model is not on this Mac yet."
+            log(self.last_error, "ERR")
+            return False
+
         log(f"Loading Qwen3-ASR model ({model_name})...", "INFO")
+        limit_buffer_cache()
         load_start = time.monotonic()
         try:
-            from qwen3_asr_mlx import Qwen3ASR
-            self._model = Qwen3ASR.from_pretrained(model_name)
+            from mlx_audio.stt.utils import load_model
+
+            self._model = load_model(str(model_path), model_type="qwen3_asr")
         except ImportError:
-            log("qwen3-asr-mlx is not installed. Run: pip install qwen3-asr-mlx", "ERR")
+            self.last_error = "The Qwen3-ASR runtime is not installed. Run: wh doctor --fix"
+            log(self.last_error, "ERR")
             return False
         except Exception as e:
-            log(f"Qwen3-ASR failed to load: {e}", "ERR")
+            self.last_error = f"Qwen3-ASR could not be loaded: {e}"
+            log(self.last_error, "ERR")
             return False
+        self.last_error = ""
         log(f"Qwen3-ASR model loaded in {time.monotonic() - load_start:.1f}s", "INFO")
 
         log("Warming up Qwen3-ASR...", "INFO")
         warm_start = time.monotonic()
         try:
-            self._model.warm_up()
+            # Half a second of silence compiles the audio and decoder paths,
+            # so the first dictation does not pay for it.
+            import numpy as np
+
+            self._model.generate(np.zeros(8000, dtype=np.float32), max_tokens=8)
             mark_engine_model_warmed("qwen3_asr", hf_repo=model_name)
             log(f"Qwen3-ASR warm-up complete in {time.monotonic() - warm_start:.1f}s", "OK")
         except Exception as e:
@@ -129,7 +146,9 @@ class Qwen3ASREngine(TranscriptionEngine):
             if max_tokens and max_tokens > 0:
                 kwargs["max_tokens"] = int(max_tokens)
             if context:
-                kwargs["context"] = context
+                # Vocabulary hints go into the system prompt, as Qwen3-ASR
+                # expects context.
+                kwargs["system_prompt"] = context
 
             text, err = self._invoke(str(path), kwargs, timeout)
             if err:
@@ -189,13 +208,13 @@ class Qwen3ASREngine(TranscriptionEngine):
         """Run transcribe with an optional hard timeout. Returns (text, error)."""
         timeout_val = timeout if timeout and timeout > 0 else None
         if timeout_val is None:
-            result = self._model.transcribe(path, **kwargs)
+            result = self._model.generate(path, **kwargs)
         else:
             # Not `with`: __exit__ blocks on the runaway worker and defeats the timeout.
             executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="qwen3-transcribe"
             )
-            future = executor.submit(self._model.transcribe, path, **kwargs)
+            future = executor.submit(self._model.generate, path, **kwargs)
             try:
                 result = future.result(timeout=timeout_val)
                 executor.shutdown(wait=True)
@@ -217,7 +236,9 @@ class Qwen3ASREngine(TranscriptionEngine):
         """Release model from RAM without destroying the engine."""
         if self._model is not None:
             try:
-                self._model.close()
+                # mlx-audio models have no close(); dropping the reference
+                # frees them.
+                getattr(self._model, "close", lambda: None)()
             except Exception:
                 pass
             self._model = None
@@ -228,7 +249,9 @@ class Qwen3ASREngine(TranscriptionEngine):
     def close(self) -> None:
         if self._model is not None:
             try:
-                self._model.close()
+                # mlx-audio models have no close(); dropping the reference
+                # frees them.
+                getattr(self._model, "close", lambda: None)()
             except Exception:
                 pass
         self._model = None

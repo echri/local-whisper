@@ -2,6 +2,7 @@
 # Copyright (c) 2025-2026 Soroush Yousefpour
 """Build and restart commands for the LocalWhisperUI Swift package."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,11 @@ def _install_executable(source: Path, destination: Path) -> None:
     try:
         shutil.copy2(source, temporary)
         temporary.chmod(0o755)
+        # copy2 keeps the build product's timestamp, and SwiftPM leaves that
+        # alone when a source file changed only its timestamp (a git checkout,
+        # a save without edits). Stamp the install time instead, or the
+        # "sources changed" check rebuilds on every restart from then on.
+        os.utime(temporary, None)
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -75,9 +81,9 @@ _LOCAL_WHISPER_UI_INFO_PLIST = """\
     <key>CFBundleName</key>
     <string>Local Whisper</string>
     <key>CFBundleVersion</key>
-    <string>1.11.2</string>
+    <string>1.14.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.11.2</string>
+    <string>1.14.0</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>LSUIElement</key>
@@ -86,6 +92,8 @@ _LOCAL_WHISPER_UI_INFO_PLIST = """\
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Local Whisper uses Apple's on-device SpeechTranscriber when you select the Apple speech model.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Local Whisper checks grammar and transcription servers you set up on your own network.</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>

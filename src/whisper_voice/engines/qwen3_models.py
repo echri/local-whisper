@@ -14,6 +14,7 @@ class Qwen3ASRModel:
     memory: str
     latency: str
     supports_contextual_prompting: bool
+    approx_bytes: int = 0
 
 
 DEFAULT_QWEN3_ASR_MODEL = "mlx-community/Qwen3-ASR-1.7B-bf16"
@@ -26,6 +27,7 @@ QWEN3_ASR_MODELS = (
         memory="higher",
         latency="higher",
         supports_contextual_prompting=True,
+        approx_bytes=int(3.8 * 1024 ** 3),
     ),
     Qwen3ASRModel(
         id="mlx-community/Qwen3-ASR-0.6B-bf16",
@@ -34,6 +36,7 @@ QWEN3_ASR_MODELS = (
         memory="lower",
         latency="lower",
         supports_contextual_prompting=True,
+        approx_bytes=int(1.46 * 1024 ** 3),
     ),
 )
 
@@ -66,7 +69,7 @@ def qwen3_warm_sentinel_name(model_id: str) -> str:
 
 
 def qwen3_model_supports_contextual_prompting(model_id: str) -> bool:
-    """Whether a catalog model is validated with qwen3-asr-mlx context prompts."""
+    """Whether a catalog model is validated with Qwen3-ASR context prompts."""
     return any(
         model.id.casefold() == model_id.strip().casefold()
         and model.supports_contextual_prompting

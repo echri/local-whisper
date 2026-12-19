@@ -1,13 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_whisper_flutter/src/app.dart';
 import 'package:local_whisper_flutter/src/model_store.dart';
 import 'package:local_whisper_flutter/src/models.dart';
 import 'package:local_whisper_flutter/src/setup_service.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _speechChannel = MethodChannel('local_whisper/speech');
@@ -60,14 +60,25 @@ void main() {
               );
               return null;
             case 'stop':
+              // Stopping only returns the audio file; text comes from a
+              // separate transcription call so a failure can be retried.
+              return {
+                'audioPath': '${tempDir.path}/recording.wav',
+                'duration': stopDuration,
+                'localeId': startPayload?['locale'] ?? 'en-US',
+              };
+            case 'transcribeFile':
               return {
                 'transcript': stopTranscript,
                 'rawTranscript': stopTranscript,
-                'duration': stopDuration,
                 'localeId': startPayload?['locale'] ?? 'en-US',
                 'onDevice': true,
+                'engine': 'WhisperKit',
               };
             case 'cancel':
+            case 'cancelTranscription':
+            case 'prepareModel':
+            case 'releaseModel':
               return null;
           }
           throw PlatformException(code: 'missing', message: call.method);
@@ -92,6 +103,11 @@ void main() {
             case 'markKeyboardSeen':
               keyboardSeen = true;
               return null;
+            // Both native bridges report a finished copy with true; a
+            // platform error is now shown instead of retried on the plain
+            // clipboard.
+            case 'copyText':
+              return true;
           }
           throw PlatformException(code: 'missing', message: call.method);
         });
@@ -130,6 +146,7 @@ void main() {
   ) async {
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
     );
@@ -158,21 +175,30 @@ void main() {
     expect(find.text('Installed'), findsOneWidget);
     expect(find.text('Storage'), findsOneWidget);
     expect(find.text('Recorder'), findsOneWidget);
-    expect(find.text('Qwen3-ASR'), findsOneWidget);
-    expect(find.bySemanticsLabel('Download Qwen3-ASR'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Parakeet-TDT v3'), 200);
-    expect(find.text('Parakeet-TDT v3'), findsOneWidget);
-    expect(find.bySemanticsLabel('Download Parakeet-TDT v3'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Kokoro-82M TTS'), 240);
-    expect(find.text('Kokoro-82M TTS'), findsOneWidget);
-    expect(find.bySemanticsLabel('Download Kokoro-82M TTS'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('WhisperKit Large v3'), 240);
-    expect(find.text('WhisperKit Large v3'), findsOneWidget);
+    // Only packs that run on this platform are listed (the host test runs
+    // the iPhone list).
+    expect(find.text('Qwen3-ASR 0.6B'), findsNothing);
+    expect(find.text('Kokoro-82M TTS'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('WhisperKit Large v3 Turbo'),
+      240,
+    );
+    expect(find.text('WhisperKit Large v3 Turbo'), findsOneWidget);
     expect(
-      find.bySemanticsLabel('WhisperKit Large v3 selected'),
+      find.bySemanticsLabel('WhisperKit Large v3 Turbo selected'),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel('Remove WhisperKit Large v3'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Remove WhisperKit Large v3 Turbo'),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(find.text('Apple SpeechTranscriber'), 240);
+    expect(
+      find.bySemanticsLabel('Download Apple SpeechTranscriber'),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(find.text('Remote server'), 240);
+    expect(find.bySemanticsLabel('Remote server settings'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Local Cleanup Engine'), 240);
     expect(find.text('Local Cleanup Engine'), findsOneWidget);
 
@@ -189,14 +215,20 @@ void main() {
     expect(find.text('Smart punctuation cleanup'), findsOneWidget);
     expect(find.text('Remove filler words'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Keyboard'), 180);
-    expect(find.text('Keyboard haptics'), findsOneWidget);
-    expect(find.text('Keyboard quick insert'), findsOneWidget);
+    // The iPhone keyboard runs without Full Access and cannot read app
+    // settings, so its toggles only appear on Android.
+    expect(find.text('Keyboard haptics'), findsNothing);
+    expect(find.textContaining('works without Full Access'), findsOneWidget);
   });
 
   testWidgets('first launch shows onboarding and persists completion', (
     tester,
   ) async {
-    await _pumpApp(tester, installedModelPath: installedModelPath);
+    await _pumpApp(
+      tester,
+      storage: tempDir,
+      installedModelPath: installedModelPath,
+    );
 
     expect(find.text('Set up Local Whisper'), findsOneWidget);
     expect(find.text('Private voice, ready everywhere.'), findsOneWidget);
@@ -216,6 +248,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       resetPreferences: false,
     );
@@ -228,6 +261,7 @@ void main() {
   ) async {
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
     );
@@ -256,7 +290,7 @@ void main() {
   });
 
   testWidgets('model choices open inline during setup', (tester) async {
-    await _pumpApp(tester, installedModelPath: null);
+    await _pumpApp(tester, storage: tempDir, installedModelPath: null);
 
     await tester.tap(find.text('Start setup'));
     await _settle(tester);
@@ -266,14 +300,18 @@ void main() {
     await _settle(tester);
 
     expect(find.text('Model packs'), findsOneWidget);
-    expect(find.text('Qwen3-ASR'), findsOneWidget);
-    expect(find.text('Parakeet-TDT v3'), findsOneWidget);
-    expect(find.text('WhisperKit Large v3'), findsWidgets);
+    expect(find.text('Apple SpeechTranscriber'), findsOneWidget);
+    expect(find.text('Remote server'), findsOneWidget);
+    expect(find.text('WhisperKit Large v3 Turbo'), findsWidgets);
     expect(find.text('Set up Local Whisper'), findsOneWidget);
   });
 
   testWidgets('keyboard verification updates onboarding state', (tester) async {
-    await _pumpApp(tester, installedModelPath: installedModelPath);
+    await _pumpApp(
+      tester,
+      storage: tempDir,
+      installedModelPath: installedModelPath,
+    );
 
     await tester.tap(find.text('Start setup'));
     await _settle(tester);
@@ -300,6 +338,7 @@ void main() {
   ) async {
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
     );
@@ -313,10 +352,13 @@ void main() {
     expect(startPayload?['locale'], 'en-US');
 
     await tester.tap(find.widgetWithIcon(FilledButton, Icons.stop_rounded));
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
-    await tester.pump(const Duration(milliseconds: 500));
+    // History is written to a real file, so give real time for the write.
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(find.text('Ready'), findsWidgets);
     expect(find.text('Hello, this is local whisper.'), findsOneWidget);
     expect(find.byTooltip('Copy'), findsOneWidget);
@@ -333,6 +375,7 @@ void main() {
   ) async {
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
     );
@@ -357,6 +400,7 @@ void main() {
   testWidgets('custom modes can be selected and used', (tester) async {
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
       modes: [
@@ -391,7 +435,12 @@ void main() {
   testWidgets('missing model turns the record action into install guidance', (
     tester,
   ) async {
-    await _pumpApp(tester, installedModelPath: null, onboardingComplete: true);
+    await _pumpApp(
+      tester,
+      storage: tempDir,
+      installedModelPath: null,
+      onboardingComplete: true,
+    );
 
     expect(find.text('Model needed'), findsWidgets);
     expect(find.text('Install model'), findsOneWidget);
@@ -402,8 +451,11 @@ void main() {
     );
     await _settle(tester);
     expect(find.text('Models'), findsWidgets);
-    await tester.scrollUntilVisible(find.text('WhisperKit Large v3'), 240);
-    expect(find.text('WhisperKit Large v3'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('WhisperKit Large v3 Turbo'),
+      240,
+    );
+    expect(find.text('WhisperKit Large v3 Turbo'), findsWidgets);
     expect(startPayload, isNull);
   });
 
@@ -433,6 +485,7 @@ void main() {
 
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
       history: entries,
@@ -486,6 +539,7 @@ void main() {
 
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
       history: entries,
@@ -509,6 +563,7 @@ void main() {
   ) async {
     await _pumpApp(
       tester,
+      storage: tempDir,
       installedModelPath: installedModelPath,
       onboardingComplete: true,
       history: [
@@ -535,20 +590,23 @@ void main() {
 }
 
 /// A bounded stand-in for `tester.pumpAndSettle()`. The Record tab's idle
-/// mic button plays a continuously-looping breathing-halo animation (fixed
-/// to actually loop instead of freezing after one cycle), and that tab
-/// stays mounted at all times via the app's IndexedStack — so once the app
-/// reaches its main shell, an animation is *always* pending and vanilla
-/// `pumpAndSettle()` never settles. Pumping a fixed number of frames still
-/// lets every bounded transition/animation in the app finish.
+/// mic button plays a looping breathing-halo animation and that tab stays
+/// mounted via the app's IndexedStack, so an animation is always pending and
+/// vanilla `pumpAndSettle()` never settles. History and model packs are real
+/// files written with flush, so each frame also gives the real event loop
+/// time to finish file reads and writes, enough for a slow CI disk.
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 12; i++) {
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
 
 Future<void> _pumpApp(
   WidgetTester tester, {
+  required Directory storage,
   required String? installedModelPath,
   List<DictationMode>? modes,
   List<TranscriptEntry>? history,
@@ -584,6 +642,7 @@ Future<void> _pumpApp(
   }
   await tester.pumpWidget(
     LocalWhisperApp(
+      storageDirectory: storage,
       initialModes: modes,
       initialModels: [
         for (final model in ModelStore.catalog)
@@ -599,34 +658,42 @@ Future<void> _pumpApp(
       ],
     ),
   );
-  await tester.runAsync(() async {
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-  });
   await _settle(tester);
 }
 
 Future<String> _createInstalledWhisperKitModel(Directory tempDir) async {
-  final modelDir = Directory('${tempDir.path}/whisperkit_large_v3_turbo');
-  await modelDir.create(recursive: true);
-  final file = File('${modelDir.path}/config.json');
-  await file.writeAsString('{"model":"test"}');
-  final configSize = await file.length();
-  final manifest = File('${modelDir.path}/local-whisper-model.json');
-  await manifest.writeAsString(
+  // Packs live in the models folder of the app's storage directory.
+  final modelDir = Directory(
+    '${tempDir.path}/models/whisperkit_large_v3_turbo',
+  );
+  const snapshot = 'openai_whisper-large-v3-v20240930_626MB';
+  final files = {
+    'config.json': '{"model":"test"}',
+    'MelSpectrogram.mlmodelc/coremldata.bin': 'mel',
+    'AudioEncoder.mlmodelc/coremldata.bin': 'enc',
+    'TextDecoder.mlmodelc/coremldata.bin': 'dec',
+    'tokenizer/tokenizer.json': '{"model":{}}',
+  };
+  final entries = <Map<String, Object?>>[];
+  for (final entry in files.entries) {
+    final file = File('${modelDir.path}/${entry.key}');
+    await file.parent.create(recursive: true);
+    await file.writeAsString(entry.value);
+    final tokenizer = entry.key.startsWith('tokenizer/');
+    entries.add({
+      'repoId': tokenizer
+          ? 'openai/whisper-large-v3'
+          : 'argmaxinc/whisperkit-coreml',
+      'sourcePath': tokenizer ? entry.key : '$snapshot/${entry.key}',
+      'path': entry.key,
+      'size': await file.length(),
+    });
+  }
+  await File('${modelDir.path}/local-whisper-model.json').writeAsString(
     jsonEncode({
       'id': 'whisperkit_large_v3_turbo',
-      'name': 'WhisperKit Large v3',
       'repoId': 'argmaxinc/whisperkit-coreml',
-      'revision': 'main',
-      'runtime': 'whisperKit',
-      'minimumIosMajor': 14,
-      'files': [
-        {
-          'sourcePath': 'openai_whisper-large-v3-v20240930_626MB/config.json',
-          'path': 'config.json',
-          'size': configSize,
-        },
-      ],
+      'files': entries,
     }),
   );
   return modelDir.path;
