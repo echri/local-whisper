@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'history_store.dart';
+import 'live_options.dart';
+import 'live_session.dart';
 import 'model_store.dart';
 import 'models.dart';
 import 'native_speech_service.dart';
@@ -18,6 +20,8 @@ import 'text_polisher.dart';
 part 'app_onboarding.dart';
 part 'app_pages.dart';
 part 'app_remote.dart';
+part 'app_live.dart';
+part 'app_live_settings.dart';
 
 const _qaSeedEnabled = bool.fromEnvironment('LOCAL_WHISPER_QA_SEED');
 
@@ -169,6 +173,23 @@ class _AppControllerState extends State<AppController>
   final _settingsQueue = _AsyncQueue();
   final _polisher = TextPolisher();
   final _searchController = TextEditingController();
+  late final _live = LiveSession(
+    permission: () async {
+      final granted = await _speech.requestPermissions();
+      if (granted) {
+        for (final model in _storedModels.where(
+          (m) => m.runtime == ModelRuntime.sherpaOnnx,
+        )) {
+          await _speech.releaseModel(model);
+        }
+      }
+      return granted;
+    },
+    save: (entry) async {
+      final history = await _historyStore.saveLiveEntry(entry);
+      if (mounted) setState(() => _history = history);
+    },
+  );
 
   AppSettings _settings = const AppSettings();
   List<TranscriptEntry> _history = [];
@@ -266,6 +287,7 @@ class _AppControllerState extends State<AppController>
     _levelSubscription?.cancel();
     _interruptionSubscription?.cancel();
     _searchController.dispose();
+    if (Platform.isAndroid) _live.dispose();
     for (final token in _downloadCancelTokens.values) {
       token.cancel();
     }
@@ -428,7 +450,11 @@ class _AppControllerState extends State<AppController>
   List<LocalModel> _composeModels(List<LocalModel> stored) {
     final apple = _appleStatus;
     return stored
-        .where((model) => model.platforms.contains(_currentPlatform))
+        .where(
+          (model) =>
+              model.platforms.contains(_currentPlatform) &&
+              model.id != ModelStore.streamingId,
+        )
         .map((model) {
           switch (model.runtime) {
             case ModelRuntime.appleSpeech:
@@ -490,6 +516,7 @@ class _AppControllerState extends State<AppController>
     final usable = models.where(
       (model) =>
           model.kind == ModelKind.transcription &&
+          model.id != ModelStore.streamingId &&
           model.platforms.contains(_currentPlatform),
     );
     if (usable.any((model) => model.id == settings.selectedModelId)) {
@@ -620,7 +647,7 @@ class _AppControllerState extends State<AppController>
   }
 
   Future<void> _startRecording() async {
-    if (_isBusy) return;
+    if (_isBusy || (Platform.isAndroid && _live.active)) return;
     final selectedModel = _selectedModel;
     if (selectedModel.runtime == ModelRuntime.remote) {
       final endpoint = _remoteEndpoint;
@@ -995,6 +1022,7 @@ class _AppControllerState extends State<AppController>
     if (confirmed != true) return;
     try {
       await _historyStore.clearHistory();
+      if (Platform.isAndroid) _live.forget();
     } catch (error) {
       _toast('History could not be cleared: ${_friendlyError(error)}');
       return;
@@ -1028,6 +1056,7 @@ class _AppControllerState extends State<AppController>
     if (confirmed != true) return;
     try {
       await _historyStore.deleteHistoryEntry(entry.id);
+      if (Platform.isAndroid) _live.forget(id: entry.id);
     } catch (error) {
       _toast('The transcript could not be deleted: ${_friendlyError(error)}');
       return;
@@ -1325,12 +1354,13 @@ class _AppControllerState extends State<AppController>
     }
     await _refreshModels();
     if (!mounted) return;
-    final installed = _models.firstWhere(
+    final installed = _storedModels.firstWhere(
       (item) => item.id == model.id,
       orElse: () => model,
     );
     if (installed.state == ModelInstallState.installed) {
       _toast('${model.name} is installed');
+      if (model.id == ModelStore.streamingId) return;
       // Switch only when the current choice cannot record, so a second
       // download never silently replaces the person's choice.
       // Preloading happens for the selected model only; loading another
@@ -1390,6 +1420,7 @@ class _AppControllerState extends State<AppController>
   }
 
   Future<void> _prepareModel(LocalModel model, {bool atLaunch = false}) async {
+    if (Platform.isAndroid && _live.active) return;
     if (!_canRecordWithModel(model)) return;
     final needsPreparation =
         (Platform.isAndroid && model.runtime == ModelRuntime.sherpaOnnx) ||
@@ -1428,6 +1459,7 @@ class _AppControllerState extends State<AppController>
   }
 
   Future<void> _removeModel(LocalModel model) async {
+    if (Platform.isAndroid && _live.active) return;
     final busyWithModel =
         _isBusy &&
         (_recordingModelId == model.id || _pending?.model.id == model.id);
@@ -1639,7 +1671,7 @@ class _AppControllerState extends State<AppController>
         onStart: _startRecording,
         onOpenModels: selectedModel.runtime == ModelRuntime.remote
             ? _openRemoteSettings
-            : () => setState(() => _tabIndex = 3),
+            : () => setState(() => _tabIndex = Platform.isAndroid ? 4 : 3),
         onStop: () => _stopRecording(),
         onCancel: () => _cancelRecording(),
         onCancelProcessing: _cancelProcessing,
@@ -1647,6 +1679,22 @@ class _AppControllerState extends State<AppController>
         onDiscard: () => _discardPendingAudio(updateUi: true),
         onCopy: _copyText,
       ),
+      if (Platform.isAndroid)
+        LivePage(
+          session: _live,
+          models: _storedModels
+              .where((m) => LiveOptions.ids.contains(m.id))
+              .toList(),
+          preferred: selectedModel.id,
+          blocked: _isBusy || _preparingModels.isNotEmpty,
+          progress: _downloadProgress,
+          errors: _modelErrors,
+          onInstall: _downloadModel,
+          onCancel: _cancelModelDownload,
+          onDiscard: _discardPartialDownload,
+          onRemove: _removeModel,
+          onCopy: _copyText,
+        ),
       HistoryPage(
         searchController: _searchController,
         entries: _filteredHistory,
@@ -1683,6 +1731,7 @@ class _AppControllerState extends State<AppController>
         onOpenRemote: _openRemoteSettings,
       ),
       SettingsPage(
+        keys: _remoteKeys,
         settings: _settings,
         status: _nativeStatus,
         keyboardStatus: _keyboardStatus,
@@ -1710,25 +1759,42 @@ class _AppControllerState extends State<AppController>
         ),
         bottomNavigationBar: NavigationBar(
           selectedIndex: _tabIndex,
-          onDestinationSelected: (index) => setState(() => _tabIndex = index),
-          destinations: const [
-            NavigationDestination(
+          labelBehavior:
+              Platform.isAndroid &&
+                  MediaQuery.sizeOf(context).width <
+                      30 * MediaQuery.textScalerOf(context).scale(12)
+              ? NavigationDestinationLabelBehavior.onlyShowSelected
+              : null,
+          onDestinationSelected: (index) {
+            if (Platform.isAndroid && _live.active && index != 1) {
+              _toast('Stop Live before leaving this tab.');
+              return;
+            }
+            setState(() => _tabIndex = index);
+          },
+          destinations: [
+            const NavigationDestination(
               icon: Icon(Icons.mic_rounded),
               label: 'Record',
             ),
-            NavigationDestination(
+            if (Platform.isAndroid)
+              const NavigationDestination(
+                icon: Icon(Icons.graphic_eq_rounded),
+                label: 'Live',
+              ),
+            const NavigationDestination(
               icon: Icon(Icons.history_rounded),
               label: 'History',
             ),
-            NavigationDestination(
+            const NavigationDestination(
               icon: Icon(Icons.auto_awesome_rounded),
               label: 'Modes',
             ),
-            NavigationDestination(
+            const NavigationDestination(
               icon: Icon(Icons.memory_rounded),
               label: 'Models',
             ),
-            NavigationDestination(
+            const NavigationDestination(
               icon: Icon(Icons.tune_rounded),
               label: 'Settings',
             ),

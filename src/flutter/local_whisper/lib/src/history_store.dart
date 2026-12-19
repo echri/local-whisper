@@ -131,6 +131,18 @@ class HistoryStore {
     );
   }
 
+  Future<List<TranscriptEntry>> saveLiveEntry(TranscriptEntry entry) {
+    return _queue.run(() async {
+      final stored = await _readHistoryFile();
+      final entries = [
+        entry,
+        ...stored.where((item) => item.id != entry.id),
+      ].take(maxEntries).toList(growable: false);
+      await _writeHistoryFile(entries);
+      return entries;
+    });
+  }
+
   Future<void> deleteHistoryEntry(String id) {
     return _queue.run(() async {
       final entries = await _readHistoryFile();

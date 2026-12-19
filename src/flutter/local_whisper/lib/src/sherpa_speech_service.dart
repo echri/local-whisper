@@ -251,7 +251,7 @@ Future<void> _sherpaWorkerMain(List<Object?> args) async {
   try {
     sherpa.initBindings();
     recognizer = sherpa.OfflineRecognizer(
-      _recognizerConfig(model: model, modelPath: modelPath),
+      offlineRecognizerConfig(model: model, modelPath: modelPath),
     );
   } catch (error) {
     reply.send({'id': 0, 'error': _describe(error)});
@@ -367,20 +367,29 @@ String _describe(Object error) {
   return 'The speech model failed: $error';
 }
 
-sherpa.OfflineRecognizerConfig _recognizerConfig({
+sherpa.OfflineRecognizerConfig offlineRecognizerConfig({
   required String model,
   required String modelPath,
+  int? threads,
+  int maxNewTokens = 200,
 }) {
   return switch (model) {
-    'parakeet_tdt_v3_sherpa' => _parakeetConfig(modelPath),
-    'qwen3_asr_sherpa' => _qwen3Config(modelPath),
+    'parakeet_tdt_v3_sherpa' => _parakeetConfig(
+      modelPath,
+      threads ?? _threadCount(),
+    ),
+    'qwen3_asr_sherpa' => _qwen3Config(
+      modelPath,
+      threads ?? _threadCount(),
+      maxNewTokens,
+    ),
     _ => throw LocalWhisperException(
       '${_displayModelName(model)} does not run on Android.',
     ),
   };
 }
 
-sherpa.OfflineRecognizerConfig _parakeetConfig(String modelPath) {
+sherpa.OfflineRecognizerConfig _parakeetConfig(String modelPath, int threads) {
   _requireFiles(modelPath, const [
     'encoder.int8.onnx',
     'decoder.int8.onnx',
@@ -396,14 +405,18 @@ sherpa.OfflineRecognizerConfig _parakeetConfig(String modelPath) {
       ),
       tokens: '$modelPath/tokens.txt',
       modelType: 'nemo_transducer',
-      numThreads: _threadCount(),
+      numThreads: threads,
       debug: false,
       provider: 'cpu',
     ),
   );
 }
 
-sherpa.OfflineRecognizerConfig _qwen3Config(String modelPath) {
+sherpa.OfflineRecognizerConfig _qwen3Config(
+  String modelPath,
+  int threads,
+  int maxNewTokens,
+) {
   _requireFiles(modelPath, const [
     'conv_frontend.onnx',
     'encoder.int8.onnx',
@@ -421,10 +434,10 @@ sherpa.OfflineRecognizerConfig _qwen3Config(String modelPath) {
         tokenizer: '$modelPath/tokenizer',
         // A 20 second part is about 260 audio tokens; this leaves room for
         // the prompt and the text inside the 512-token window.
-        maxNewTokens: 200,
+        maxNewTokens: maxNewTokens,
       ),
       tokens: '',
-      numThreads: _threadCount(),
+      numThreads: threads,
       debug: false,
       provider: 'cpu',
     ),

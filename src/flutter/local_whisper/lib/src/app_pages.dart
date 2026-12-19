@@ -942,11 +942,14 @@ class _HistoryCard extends StatelessWidget {
                 onPressed: () => onDelete(entry),
                 icon: const Icon(Icons.delete_outline_rounded),
               ),
-              IconButton(
-                tooltip: 'Re-polish',
-                onPressed: () => onRetry(entry),
-                icon: const Icon(Icons.auto_fix_high_rounded),
-              ),
+              if (entry.liveCues.isNotEmpty && Platform.isAndroid)
+                LiveExportButton(cues: entry.liveCues)
+              else
+                IconButton(
+                  tooltip: 'Re-polish',
+                  onPressed: () => onRetry(entry),
+                  icon: const Icon(Icons.auto_fix_high_rounded),
+                ),
               IconButton(
                 tooltip: 'Copy',
                 onPressed: () => onCopy(entry.finalText),
@@ -1854,6 +1857,7 @@ class _ActionButton extends StatelessWidget {
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
+    required this.keys,
     required this.settings,
     required this.status,
     required this.keyboardStatus,
@@ -1866,6 +1870,7 @@ class SettingsPage extends StatelessWidget {
     super.key,
   });
 
+  final RemoteKeyStore keys;
   final AppSettings settings;
   final NativeSpeechStatus status;
   final KeyboardSetupStatus keyboardStatus;
@@ -1954,6 +1959,15 @@ class SettingsPage extends StatelessWidget {
               const SizedBox(height: 8),
               Text(remoteSummary, style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => OpenAIKeyDialog(keys: keys),
+                ),
+                icon: const Icon(Icons.key_rounded),
+                label: const Text('OpenAI API key'),
+              ),
+              const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: onOpenRemote,
                 icon: const Icon(Icons.dns_rounded),

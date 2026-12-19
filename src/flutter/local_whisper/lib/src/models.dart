@@ -675,6 +675,12 @@ class LocalModel {
   };
 }
 
+class LiveCue {
+  const LiveCue(this.startMs, this.endMs, this.text);
+  final int startMs, endMs;
+  final String text;
+}
+
 class TranscriptEntry {
   const TranscriptEntry({
     required this.id,
@@ -687,8 +693,10 @@ class TranscriptEntry {
     this.engine,
     this.host,
     this.onDevice = true,
+    this.liveCues = const [],
   });
 
+  final List<LiveCue> liveCues;
   final String id;
   final DateTime createdAt;
   final String rawText;
@@ -749,6 +757,11 @@ class TranscriptEntry {
       engine: json['engine'] as String?,
       host: json['host'] as String?,
       onDevice: json['onDevice'] != false,
+      liveCues: [
+        for (final cue in json['liveCues'] as List? ?? const [])
+          if (cue case [int start, int end, String text])
+            LiveCue(start, end, text),
+      ],
     );
   }
 
@@ -763,6 +776,10 @@ class TranscriptEntry {
     if (engine != null) 'engine': engine,
     if (host != null) 'host': host,
     'onDevice': onDevice,
+    if (liveCues.isNotEmpty)
+      'liveCues': [
+        for (final c in liveCues) [c.startMs, c.endMs, c.text],
+      ],
   };
 }
 

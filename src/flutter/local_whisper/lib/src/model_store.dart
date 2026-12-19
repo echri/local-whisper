@@ -95,6 +95,13 @@ class ModelStore {
   static const _european = {'en', 'de', 'fr', 'es'};
   static const _appLanguages = {'en', 'de', 'fa', 'fr', 'es'};
 
+  static const streamingId = 'zipformer_streaming_en';
+  static const streamingFiles = [
+    'encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx',
+    'decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx',
+    'joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx',
+    'tokens.txt',
+  ];
   static const catalog = [
     LocalModel(
       id: 'whisperkit_large_v3_turbo',
@@ -216,6 +223,28 @@ class ModelStore {
       downloadBytes: 987015347,
       languageCodes: _appLanguages,
       installNote: 'Use this for Persian and other non-European languages.',
+    ),
+    LocalModel(
+      id: streamingId,
+      name: 'Zipformer English',
+      kind: ModelKind.transcription,
+      description: 'Streaming English captions in Live.',
+      sizeLabel: '73 MB',
+      state: ModelInstallState.notInstalled,
+      runtime: ModelRuntime.sherpaOnnx,
+      minimumIosMajor: 14,
+      platforms: {ModelPlatform.android},
+      sources: [
+        ModelSource(
+          repoId: 'csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26',
+          revision: '672fbf1b30579d6585301139bb363f42a0ad4a24',
+          files: streamingFiles,
+        ),
+      ],
+      requiredFiles: streamingFiles,
+      downloadBytes: 72654782,
+      languageCodes: {'en'},
+      supportsAutoLanguage: false,
     ),
     LocalModel(
       id: remoteModelId,

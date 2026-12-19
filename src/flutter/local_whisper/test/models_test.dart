@@ -325,6 +325,7 @@ void main() {
     'whisperkit_large_v3_turbo',
     'parakeet_tdt_v3_sherpa',
     'qwen3_asr_sherpa',
+    ModelStore.streamingId,
   ]) {
     test(
       '$modelId retries transient file failures and recovers verified packs',
@@ -361,6 +362,8 @@ void main() {
             : <String, List<int>>{};
         final retryFile = isWhisperKit
             ? '$snapshot/config.json'
+            : modelId == ModelStore.streamingId
+            ? ModelStore.streamingFiles.first
             : 'encoder.int8.onnx';
         List<Map<String, Object?>> tree(Map<String, List<int>> files) => [
           for (final entry in files.entries)

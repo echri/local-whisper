@@ -53,6 +53,8 @@ class MainActivity : FlutterActivity() {
     private val levelsChannel = "local_whisper/levels"
     private val setupChannel = "local_whisper/setup"
     private val permissionRequestCode = 4417
+    private val exportRequestCode = 4421
+    private var pendingExport: Pair<File, MethodChannel.Result>? = null
     private val audioSampleRate = 16000
     private val audioChannel = AudioFormat.CHANNEL_IN_MONO
     private val audioEncoding = AudioFormat.ENCODING_PCM_16BIT
@@ -85,6 +87,51 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "local_whisper/live")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "start" -> {
+                            check(!recordingActive.get())
+                            check(hasMicrophonePermission())
+                            LiveMicrophoneService.start(this)
+                            result.success(null)
+                        }
+                        "read" -> result.success(LiveMicrophoneService.read())
+                        "stop" -> {
+                            LiveMicrophoneService.finish()
+                            result.success(null)
+                        }
+                        "discard" -> {
+                            LiveMicrophoneService.discard()
+                            result.success(null)
+                        }
+                        "export" -> {
+                            check(pendingExport == null)
+                            val file = File(requireNotNull(call.argument<String>("path"))).canonicalFile
+                            check(file.parentFile == cacheDir.canonicalFile && file.name.startsWith("live-"))
+                            val mime = when (file.extension) {
+                                "wav" -> "audio/wav"
+                                "srt" -> "application/x-subrip"
+                                "md" -> "text/markdown"
+                                "txt" -> "text/plain"
+                                else -> error("Unknown export format")
+                            }
+                            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = mime
+                                putExtra(Intent.EXTRA_TITLE, file.name)
+                            }
+                            startActivityForResult(intent, exportRequestCode)
+                            pendingExport = file to result
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (_: Exception) {
+                    result.error("live", if (call.method == "export") "Cannot save this file." else
+                        "Cannot access live audio. Open the app and check microphone access.", null)
+                }
+            }
         val speech = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, speechChannelName)
         speechChannel = speech
         speech.setMethodCallHandler { call, result ->
@@ -216,13 +263,40 @@ class MainActivity : FlutterActivity() {
         // and nothing can resume them, so they are removed at launch.
         cacheDir.listFiles { file -> file.name.startsWith("local-whisper-android-") && file.name.endsWith(".wav") }
             ?.forEach { it.delete() }
+        cacheDir.listFiles { file -> file.name.matches(Regex("""live-\d+\.(wav|txt|md|srt)""")) }
+            ?.forEach { it.delete() }
     }
 
     // The Flutter engine that runs a transcription ends with the activity,
     // so its foreground service must not outlive it.
     override fun onDestroy() {
+        LiveMicrophoneService.discard()
         if (isFinishing) TranscriptionService.stopAll()
         super.onDestroy()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != exportRequestCode) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val (file, result) = pendingExport ?: return
+        pendingExport = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            result.success(false)
+            return
+        }
+        Thread {
+            try {
+                requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                handler.post { result.success(true) }
+            } catch (_: Exception) {
+                handler.post { result.error("export", "Cannot save this file. Try another folder.", null) }
+            }
+        }.start()
     }
 
     // Back on the first screen sends the app to the background, as Android

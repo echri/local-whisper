@@ -6,6 +6,23 @@ Mobile is both the recorder app and the keyboard. Record in the app, keep model 
 
 iOS records with `AVAudioEngine` and transcribes locally with WhisperKit/Core ML or Apple SpeechTranscriber on supported iOS 26 hardware. Android records 16 kHz mono WAV audio, transcribes on-device with `sherpa_onnx`, and owns the native input method and setup path. There is no cloud speech fallback.
 
+## Live transcription on Android
+
+Open **Live** (the waveform beside Record), then **Live settings**. Choose a mode, tap **Save** and download the selected model if needed. Tap **Start listening** with the app open. Both modes run on the phone and work offline once the files are installed. Live never sends audio to a remote server.
+
+- **Windowed** uses the existing Parakeet-TDT or Qwen3-ASR pack. Adjust window length, overlap, preview interval and the pause that finishes a phrase. Qwen also offers language selection and a limit on new tokens per window. A longer preview interval reduces repeated work on slower phones.
+- **Streaming** uses a separate English Zipformer download (about 73 MB). Choose greedy search for speed or beam search with an adjustable beam width. Set trailing silence after speech, the idle reset interval and maximum phrase length.
+
+Both modes let you set CPU threads, speech threshold, caption size and automatic scrolling. Change recognition settings between sessions. If quiet voices are missed, lower the threshold. If the phone falls behind, Live skips interim previews and shows the delay. A full minute of queued audio stops capture with a warning.
+
+Highlighted text can change. Final phrases are saved to a single History entry as you speak. **Pause** finishes the current phrase and releases the microphone. **Resume** continues the same timeline, excluding the pause. **Stop** processes remaining audio. While listening, a microphone foreground service supports screen lock. Allow notifications to see the Stop action. Keep the app in recent tasks until the session finishes.
+
+Copy the result or export plain text, Markdown or SRT subtitles from Live or History. Times mark phrase boundaries. To save audio, enable **Keep audio for WAV export** before recording, then export the temporary WAV after Stop. The WAV uses about 115 MB per hour, is separate from History, and can be cleared by the system, starting another session, deleting the transcript or closing the app.
+
+## Optional OpenAI API key
+
+In **Settings → Remote server → OpenAI API key**, save, replace or remove the key for `https://api.openai.com/v1`. The app uses its existing per-server storage backed by Android Keystore or iOS Keychain. Saving a key keeps your current model and server selection. To use the key for Record, explicitly configure the OpenAI server and transcription model in **Remote server settings** and select the remote model. Neither Live mode needs a key.
+
 ## Checks
 
 ```bash
@@ -22,6 +39,8 @@ flutter test integration_test/native_transcription_test.dart -d <device-id> --da
 flutter build apk --debug --dart-define=LOCAL_WHISPER_QA_SEED=true
 ```
 
+For the optional real-model tests, set `LOCAL_WHISPER_LIVE_FIXTURES` to a directory containing the unpacked catalog packs in `parakeet/`, `qwen/` and `zip/`. Copy the [Zipformer sample](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/tree/672fbf1b30579d6585301139bb363f42a0ad4a24/test_wavs) `0.wav` into `zip/`. Set `LOCAL_WHISPER_SHERPA_LIB` to the native sherpa-onnx library directory for your host if needed. Run `flutter test test/live_inference_test.dart`. Keep model files outside the checkout.
+
 ## Structure
 
 - `lib/src/app.dart`: app shell, tabs, recording flow, error handling, history, modes, settings.
@@ -35,6 +54,8 @@ flutter build apk --debug --dart-define=LOCAL_WHISPER_QA_SEED=true
 - `android/app/src/main/kotlin/info/gabrimatic/localwhisper/MainActivity.kt`: native Android method/event channel bridge.
 - `android/app/src/main/kotlin/info/gabrimatic/localwhisper/LocalWhisperInputMethodService.kt`: native Android Local Whisper input method.
 - `lib/src/sherpa_speech_service.dart`: Flutter-side Android sherpa-onnx transcription runtime.
+- `lib/src/app_live*.dart`, `live_session.dart`, `live_options.dart` and `live_decoder.dart` implement the Live controls, session, settings, export and on-device speech worker.
+- `android/app/src/main/kotlin/info/gabrimatic/localwhisper/LiveMicrophoneService.kt` captures microphone frames and handles notification Stop.
 - `assets/app_icon/app_icon_1024.png`: shared source icon used for Flutter iOS, Android launcher icons, and mirrored macOS app assets.
 
 ## Current Flow
