@@ -17,7 +17,7 @@ import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 
 /** One capture per start/resume. The decoder drains it before a new capture can start. */
-internal class LiveCapture {
+internal class LiveCapture(val openAI: Boolean = false) {
     @Volatile var stopping = false
     @Volatile var ended = false
     @Volatile var error: String? = null
@@ -54,9 +54,9 @@ class LiveMicrophoneService : Service() {
         private const val NOTIFICATION = 4420
         @Volatile private var current: LiveCapture? = null
 
-        fun start(context: Context) {
+        fun start(context: Context, openAI: Boolean) {
             check(current == null)
-            val capture = LiveCapture()
+            val capture = LiveCapture(openAI)
             current = capture
             try {
                 ContextCompat.startForegroundService(context, Intent(context, LiveMicrophoneService::class.java))
@@ -109,7 +109,7 @@ class LiveMicrophoneService : Service() {
             val notification = NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_transcription)
                 .setContentTitle("Local Whisper is listening")
-                .setContentText("Live captions on this device")
+                .setContentText(if (capture.openAI) "Streaming audio to OpenAI" else "Live captions on this device")
                 .setContentIntent(open).setOngoing(true)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(0, "Stop", stop).build()

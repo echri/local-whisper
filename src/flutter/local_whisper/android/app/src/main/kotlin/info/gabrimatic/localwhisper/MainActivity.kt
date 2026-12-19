@@ -94,7 +94,7 @@ class MainActivity : FlutterActivity() {
                         "start" -> {
                             check(!recordingActive.get())
                             check(hasMicrophonePermission())
-                            LiveMicrophoneService.start(this)
+                            LiveMicrophoneService.start(this, call.argument<Boolean>("openAI") == true)
                             result.success(null)
                         }
                         "read" -> result.success(LiveMicrophoneService.read())

@@ -8,20 +8,32 @@ iOS records with `AVAudioEngine` and transcribes locally with WhisperKit/Core ML
 
 ## Live transcription on Android
 
-Open **Live** (the waveform beside Record), then **Live settings**. Choose a mode, tap **Save** and download the selected model if needed. Tap **Start listening** with the app open. Both modes run on the phone and work offline once the files are installed. Live never sends audio to a remote server.
+Open **Live** (the waveform beside Record) and choose **On device** or **OpenAI**. The choice is separate from Record. Selecting a provider does not start the microphone.
+
+### On device
+
+Under **Live settings**, choose a local mode, tap **Save** and download the selected model if needed. Tap **Start listening** with the app open. Both local modes work offline once the files are installed. Neither mode sends audio to OpenAI or falls back to a server.
 
 - **Windowed** uses the existing Parakeet-TDT or Qwen3-ASR pack. Adjust window length, overlap, preview interval and the pause that finishes a phrase. Qwen also offers language selection and a limit on new tokens per window. A longer preview interval reduces repeated work on slower phones.
 - **Streaming** uses a separate English Zipformer download (about 73 MB). Choose greedy search for speed or beam search with an adjustable beam width. Set trailing silence after speech, the idle reset interval and maximum phrase length.
 
 Both modes let you set CPU threads, speech threshold, caption size and automatic scrolling. Change recognition settings between sessions. If quiet voices are missed, lower the threshold. If the phone falls behind, Live skips interim previews and shows the delay. A full minute of queued audio stops capture with a warning.
 
-Highlighted text can change. Final phrases are saved to a single History entry as you speak. **Pause** finishes the current phrase and releases the microphone. **Resume** continues the same timeline, excluding the pause. **Stop** processes remaining audio. While listening, a microphone foreground service supports screen lock. Allow notifications to see the Stop action. Keep the app in recent tasks until the session finishes.
+### OpenAI Live Transcribe
+
+Select **Live → OpenAI → API key** to enter your own key. **Start OpenAI Live** streams microphone audio to `api.openai.com` using [gpt-live-transcribe](https://developers.openai.com/api/docs/guides/realtime-transcription). This option needs internet access and incurs API charges. No local model download is needed. The app uses the OpenAI endpoint even when Record uses another server. A lost connection stops the session. Completed phrases remain in History.
+
+Use **Live settings** to change caption delay, add expected language codes such as `en, fr`, list keywords and describe the recording. Hints are saved in the app's settings and sent to OpenAI for this mode. Leave them empty for automatic recognition. The phone detects pauses and controls phrase length and speech threshold. Subtitle times are based on captured audio.
+
+### Recording and export
+
+Highlighted text can change. Final phrases are saved to a single History entry as you speak. **Pause** finishes the current phrase and releases the microphone and any OpenAI connection. **Resume** continues the same timeline, excluding the pause. **Stop** processes remaining audio. While listening, a microphone foreground service supports screen lock. Allow notifications to see the Stop action. Keep the app in recent tasks until the session finishes.
 
 Copy the result or export plain text, Markdown or SRT subtitles from Live or History. Times mark phrase boundaries. To save audio, enable **Keep audio for WAV export** before recording, then export the temporary WAV after Stop. The WAV uses about 115 MB per hour, is separate from History, and can be cleared by the system, starting another session, deleting the transcript or closing the app.
 
 ## Optional OpenAI API key
 
-In **Settings → Remote server → OpenAI API key**, save, replace or remove the key for `https://api.openai.com/v1`. The app uses its existing per-server storage backed by Android Keystore or iOS Keychain. Saving a key keeps your current model and server selection. To use the key for Record, explicitly configure the OpenAI server and transcription model in **Remote server settings** and select the remote model. Neither Live mode needs a key.
+In **Settings → Remote server → OpenAI API key**, save, replace or remove the same key used by OpenAI Live. The app uses per-server storage backed by Android Keystore or iOS Keychain. Saving a key keeps your current model and server selection. To use the key for Record, explicitly configure OpenAI in **Remote server settings** and select the remote model.
 
 ## Checks
 

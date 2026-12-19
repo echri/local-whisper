@@ -28,7 +28,7 @@ class _Decoder implements LiveDecoder {
     String path, {
     String? nativeLibraryDir,
   }) async {
-    expect(path, _installed.localPath);
+    expect(path, options.openAI ? '' : _installed.localPath);
   }
 
   @override
@@ -294,6 +294,92 @@ void main() {
       expect(exported, contains('phrase 200'));
       session.forget();
       expect(session.audioFile, isNull);
+    },
+  );
+
+  testWidgets(
+    'OpenAI is visible on Live without a model and only starts on request',
+    (tester) async {
+      final saved = <TranscriptEntry>[];
+      var starts = 0;
+      messenger.setMockMethodCallHandler(LiveSession.channel, (call) async {
+        switch (call.method) {
+          case 'start':
+            expect(call.arguments['openAI'], isTrue);
+            starts++;
+            return null;
+          case 'read':
+            return {
+              'audio': Uint8List(6400),
+              'pending': 0,
+              'done': true,
+              'stopping': true,
+            };
+          default:
+            fail('Unexpected method ${call.method}');
+        }
+      });
+      final session = LiveSession(
+        permission: () async => true,
+        decoder: _Decoder.new,
+        save: (entry) async => saved.add(entry),
+      );
+      addTearDown(session.dispose);
+      tester.view.physicalSize = const Size(360, 620);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LivePage(
+              session: session,
+              models: const [],
+              preferred: LiveOptions.parakeet,
+              blocked: false,
+              progress: const {},
+              errors: const {},
+              onInstall: (_) => fail('No pack needed'),
+              onCancel: (_) {},
+              onDiscard: (_) {},
+              onRemove: (_) {},
+              onCopy: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('On device'), findsOneWidget);
+      await tester.tap(find.text('OpenAI'));
+      await tester.pumpAndSettle();
+      expect(find.text('OpenAI Live Transcribe'), findsOneWidget);
+      expect(find.textContaining('paid API access'), findsOneWidget);
+      expect(find.text('Choose model'), findsNothing);
+      await tester.tap(find.text('API key'));
+      await tester.pumpAndSettle();
+      expect(find.text('OpenAI API key'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Live settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Caption delay'), findsOneWidget);
+      expect(find.text('CPU threads'), findsNothing);
+      await tester.enterText(find.byType(TextFormField).first, 'en, fr');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final options = await LiveOptions.load('');
+      expect(options.openAI, isTrue);
+      expect(options.languageCodes, ['en', 'fr']);
+      expect(starts, 0);
+      await tester.tap(find.text('Start OpenAI Live'));
+      await tester.pumpAndSettle();
+      expect(starts, 1);
+      expect(saved.single.onDevice, isFalse);
+      expect(saved.single.host, 'api.openai.com');
+      expect(saved.single.engine, 'gpt-live-transcribe');
+      await tester.tap(find.text('On device'));
+      await tester.pumpAndSettle();
+      expect(find.text('Start OpenAI Live'), findsNothing);
+      expect((await LiveOptions.load('')).openAI, isFalse);
     },
   );
 

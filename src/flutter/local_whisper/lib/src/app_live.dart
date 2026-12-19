@@ -32,6 +32,7 @@ class _LivePageState extends State<LivePage> {
   LiveOptions? _options;
   final _scroll = ScrollController();
   bool _following = true;
+  bool _switching = false;
   int _lastCount = 0;
   String _lastPartial = '';
   LiveSession get live => widget.session;
@@ -98,6 +99,24 @@ class _LivePageState extends State<LivePage> {
     }
   }
 
+  Future<void> _selectProvider(bool cloud) async {
+    if (live.active || _switching || cloud == _options!.openAI) return;
+    final options = _options!.copyWith(openAI: cloud);
+    setState(() => _switching = true);
+    try {
+      await options.save();
+      if (mounted) setState(() => _options = options);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save the Live provider.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final options = _options;
@@ -107,13 +126,13 @@ class _LivePageState extends State<LivePage> {
     final model = widget.models
         .where((m) => m.id == options.modelId)
         .firstOrNull;
-    if (model == null) {
-      return const Center(child: Text('This model is unavailable.'));
-    }
-    final progress = widget.progress[model.id];
+    final cloud = options.openAI;
+    final progress = widget.progress[options.modelId];
     final ready =
-        model.state == ModelInstallState.installed &&
-        model.localPath?.isNotEmpty == true;
+        cloud ||
+        (model != null &&
+            model.state == ModelInstallState.installed &&
+            model.localPath?.isNotEmpty == true);
     final phase = live.phase;
     final hasText = live.cues.isNotEmpty;
     final style = Theme.of(context).textTheme;
@@ -143,11 +162,15 @@ class _LivePageState extends State<LivePage> {
                 Text(liveTime(live.elapsedMs), style: style.titleMedium),
               if (!live.active)
                 TextButton.icon(
-                  onPressed: _configure,
+                  onPressed: _switching ? null : _configure,
                   icon: const Icon(Icons.tune_rounded),
                   label: const Text('Live settings'),
                 ),
-              if (!live.active && model.id == ModelStore.streamingId && ready)
+              if (!live.active &&
+                  !cloud &&
+                  model != null &&
+                  model.id == ModelStore.streamingId &&
+                  ready)
                 IconButton(
                   tooltip: 'Remove Zipformer',
                   onPressed: () => widget.onRemove(model),
@@ -156,22 +179,41 @@ class _LivePageState extends State<LivePage> {
             ],
           ),
         ),
+        if (!live.active)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: _LiveProvider(
+              cloud: cloud,
+              onChanged: _switching ? null : _selectProvider,
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: Row(
             children: [
-              const Icon(
-                Icons.lock_outline,
+              Icon(
+                cloud ? Icons.cloud_upload_outlined : Icons.lock_outline,
                 size: 16,
-                color: AppPalette.accent,
+                color: cloud ? AppPalette.sky : AppPalette.accent,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  '${model.name} · ${options.streaming ? "Streaming" : "Windowed"}',
+                  cloud
+                      ? 'OpenAI Live Transcribe'
+                      : '${model?.name ?? "Select a local model"} · ${options.streaming ? "Streaming" : "Windowed"}',
                   style: style.bodyMedium,
                 ),
               ),
+              if (cloud && !live.active)
+                TextButton.icon(
+                  icon: const Icon(Icons.key_rounded),
+                  label: const Text('API key'),
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => OpenAIKeyDialog(keys: live.keys),
+                  ),
+                ),
               if (!_following && live.active)
                 IconButton(
                   tooltip: 'Follow captions',
@@ -218,6 +260,8 @@ class _LivePageState extends State<LivePage> {
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 20),
                           child: Text(switch (phase) {
+                            LivePhase.idle when cloud =>
+                              'Live captions use gpt-live-transcribe. No local model download is needed.',
                             LivePhase.idle =>
                               options.streaming
                                   ? 'English captions update as you speak.'
@@ -227,7 +271,7 @@ class _LivePageState extends State<LivePage> {
                             _ => '',
                           }, style: style.titleMedium),
                         ),
-                      if (!ready && !live.active)
+                      if (!ready && model != null && !live.active)
                         _Panel(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -306,6 +350,19 @@ class _LivePageState extends State<LivePage> {
             ),
           ),
         ),
+        if (cloud)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Text(
+              live.active
+                  ? phase == LivePhase.paused
+                        ? 'OpenAI paused. Microphone off.'
+                        : 'Cloud transcription · api.openai.com'
+                  : 'Starting sends microphone audio to OpenAI. Internet and paid API access are required.',
+              style: style.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ),
         if (!live.active && (hasText || live.audioFile != null))
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -334,17 +391,19 @@ class _LivePageState extends State<LivePage> {
                     label: Text(
                       widget.blocked
                           ? 'Recorder busy'
+                          : cloud
+                          ? 'Start OpenAI Live'
                           : ready
                           ? 'Start listening'
                           : 'Choose model',
                     ),
-                    onPressed: widget.blocked
+                    onPressed: widget.blocked || _switching
                         ? null
                         : !ready
                         ? _configure
                         : () {
                             _following = options.follow;
-                            live.start(model, options);
+                            live.start(cloud ? null : model, options);
                           },
                   ),
                 )

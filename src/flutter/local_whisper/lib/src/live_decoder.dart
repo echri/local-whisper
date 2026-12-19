@@ -13,7 +13,8 @@ import 'sherpa_speech_service.dart';
 const liveRate = 16000;
 
 class LiveUpdate {
-  const LiveUpdate(this.cues, this.partial, this.elapsedMs);
+  const LiveUpdate(this.cues, this.partial, this.elapsedMs, {this.error});
+  final String? error;
   final List<LiveCue> cues;
   final String partial;
   final int elapsedMs;

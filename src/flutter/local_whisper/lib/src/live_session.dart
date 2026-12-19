@@ -11,6 +11,9 @@ import 'audio_chunks.dart';
 import 'live_decoder.dart';
 import 'live_options.dart';
 import 'models.dart';
+import 'openai_live_decoder.dart';
+import 'remote_engine.dart';
+import 'setup_service.dart';
 
 enum LivePhase { idle, loading, listening, draining, paused, finished }
 
@@ -18,12 +21,16 @@ class LiveSession extends ChangeNotifier {
   LiveSession({
     required this.save,
     required this.permission,
+    RemoteKeyStore? keys,
     LiveDecoder Function()? decoder,
-  }) : _createDecoder = decoder ?? LiveDecoder.new;
+  }) : keys = keys ?? RemoteKeyStore(NativeSetupService()),
+       _createDecoder = decoder;
   static const channel = MethodChannel('local_whisper/live');
   final Future<void> Function(TranscriptEntry) save;
   final Future<bool> Function() permission;
-  final LiveDecoder Function() _createDecoder;
+  final RemoteKeyStore keys;
+  final LiveDecoder Function()? _createDecoder;
+  LiveOptions? _cloud;
   LiveDecoder? _decoder;
   LivePhase phase = LivePhase.idle;
   bool get active => phase != LivePhase.idle && phase != LivePhase.finished;
@@ -56,16 +63,18 @@ class LiveSession extends ChangeNotifier {
     _update();
   }
 
-  Future<void> start(LocalModel model, LiveOptions options) async {
+  Future<void> start(LocalModel? model, LiveOptions options) async {
     if (active || _disposed) return;
     phase = LivePhase.loading;
     error = null;
     _update();
     try {
-      if (model.id != options.modelId ||
-          !LiveOptions.ids.contains(model.id) ||
-          model.state != ModelInstallState.installed ||
-          model.localPath?.isNotEmpty != true) {
+      if (!options.openAI &&
+          (model == null ||
+              model.id != options.modelId ||
+              !LiveOptions.ids.contains(model.id) ||
+              model.state != ModelInstallState.installed ||
+              model.localPath?.isNotEmpty != true)) {
         throw const LocalWhisperException('Download the selected model first.');
       }
       if (!await permission()) {
@@ -74,10 +83,12 @@ class LiveSession extends ChangeNotifier {
         );
       }
       if (_disposed) return;
-      final decoder = _decoder = _createDecoder();
-      await decoder.open(options, model.localPath!);
+      final decoder = _decoder =
+          _createDecoder?.call() ??
+          (options.openAI ? OpenAILiveDecoder(keys) : LiveDecoder());
+      await decoder.open(options, options.openAI ? '' : model!.localPath!);
       if (_disposed) return;
-      await channel.invokeMethod<void>('start');
+      await channel.invokeMethod<void>('start', {'openAI': options.openAI});
       if (_disposed) {
         await channel.invokeMethod<void>('discard');
         return;
@@ -87,7 +98,8 @@ class LiveSession extends ChangeNotifier {
       elapsedMs = lagMs = 0;
       saveError = null;
       _created = DateTime.now().toUtc();
-      _name = model.name;
+      _cloud = options.openAI ? options : null;
+      _name = options.openAI ? LiveOptions.openAIModel : model!.name;
       _locale = options.locale;
       await _deleteAudio();
       if (options.retainAudio) {
@@ -120,7 +132,11 @@ class LiveSession extends ChangeNotifier {
         );
       }
       if (_disposed) return;
-      await channel.invokeMethod<void>('start');
+      if (_cloud case final options?) {
+        await _decoder!.open(options, '');
+        if (_disposed) return;
+      }
+      await channel.invokeMethod<void>('start', {'openAI': _cloud != null});
       if (_disposed) {
         await channel.invokeMethod<void>('discard');
         return;
@@ -168,7 +184,7 @@ class LiveSession extends ChangeNotifier {
           phase = LivePhase.draining;
           _update();
         }
-        if (bytes.isNotEmpty || done) {
+        if (bytes.isNotEmpty || done || _cloud != null) {
           await _audio?.writeFrom(bytes);
           final update = await _decoder!.accept(
             bytes,
@@ -179,6 +195,9 @@ class LiveSession extends ChangeNotifier {
           elapsedMs = update.elapsedMs;
           partial = update.partial;
           cues.addAll(update.cues);
+          if (update.error case final message?) {
+            throw LocalWhisperException(message);
+          }
           final samples = ByteData.sublistView(bytes);
           var peak = 0;
           for (var i = 0; i + 1 < bytes.length; i += 16) {
@@ -223,6 +242,8 @@ class LiveSession extends ChangeNotifier {
           localeId: _locale,
           duration: elapsedMs / 1000,
           engine: _name,
+          onDevice: _cloud == null,
+          host: _cloud == null ? null : OpenAILiveDecoder.endpoint.host,
           liveCues: List.of(cues),
         ),
       );

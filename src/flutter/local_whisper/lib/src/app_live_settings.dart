@@ -1,5 +1,26 @@
 part of 'app.dart';
 
+class _LiveProvider extends StatelessWidget {
+  const _LiveProvider({required this.cloud, required this.onChanged});
+  final bool cloud;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: double.infinity,
+    child: SegmentedButton<bool>(
+      segments: const [
+        ButtonSegment(value: false, label: Text('On device')),
+        ButtonSegment(value: true, label: Text('OpenAI')),
+      ],
+      selected: {cloud},
+      onSelectionChanged: onChanged == null
+          ? null
+          : (s) => onChanged!(s.single),
+    ),
+  );
+}
+
 class LiveSettingsPage extends StatefulWidget {
   const LiveSettingsPage({super.key, required this.initial});
   final LiveOptions initial;
@@ -10,6 +31,7 @@ class LiveSettingsPage extends StatefulWidget {
 class _LiveSettingsPageState extends State<LiveSettingsPage> {
   late LiveOptions options = widget.initial;
   bool saving = false;
+  int resets = 0;
   void change(LiveOptions next) => setState(() => options = next);
 
   Widget _slider(LiveParam p) {
@@ -39,6 +61,12 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
   }
 
   Future<void> _save() async {
+    if (options.openAI && options.hintError != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(options.hintError!)));
+      return;
+    }
     setState(() => saving = true);
     try {
       await options.save();
@@ -72,26 +100,105 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Windowed')),
-                  ButtonSegment(value: true, label: Text('Streaming')),
-                ],
-                selected: {streaming},
-                onSelectionChanged: (s) => change(
-                  options.copyWith(
-                    modelId: s.single
-                        ? ModelStore.streamingId
-                        : options.windowModel,
+              _LiveProvider(
+                cloud: options.openAI,
+                onChanged: (v) => change(options.copyWith(openAI: v)),
+              ),
+              if (!options.openAI) ...[
+                const SizedBox(height: 12),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('Windowed')),
+                    ButtonSegment(value: true, label: Text('Streaming')),
+                  ],
+                  selected: {streaming},
+                  onSelectionChanged: (s) => change(
+                    options.copyWith(
+                      modelId: s.single
+                          ? ModelStore.streamingId
+                          : options.windowModel,
+                    ),
                   ),
                 ),
-              ),
+              ],
               const SizedBox(height: 16),
               _Panel(
                 child: Column(
+                  key: ValueKey(resets),
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (streaming) ...[
+                    if (options.openAI) ...[
+                      Text(
+                        'OpenAI Live Transcribe',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'gpt-live-transcribe sends audio and any hints below to OpenAI. API charges apply.',
+                      ),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        initialValue: options.delay,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Caption delay',
+                        ),
+                        items: [
+                          for (final delay in LiveOptions.delays)
+                            DropdownMenuItem(
+                              value: delay,
+                              child: Text(switch (delay) {
+                                'minimal' => 'Minimal',
+                                'low' => 'Low',
+                                'medium' => 'Medium',
+                                'high' => 'High',
+                                _ => 'Extra high',
+                              }),
+                            ),
+                        ],
+                        onChanged: (value) =>
+                            change(options.copyWith(delay: value)),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Lower delay shows text sooner. Higher delay gives the model more context.',
+                      ),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        initialValue: options.languages,
+                        decoration: const InputDecoration(
+                          labelText: 'Language codes (optional)',
+                          hintText: 'en, es, zh-tw',
+                        ),
+                        autocorrect: false,
+                        onChanged: (v) =>
+                            change(options.copyWith(languages: v)),
+                      ),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        initialValue: options.keywords,
+                        decoration: const InputDecoration(
+                          labelText: 'Keywords (optional)',
+                          hintText: 'Names, acronyms, terms',
+                        ),
+                        onChanged: (v) => change(options.copyWith(keywords: v)),
+                      ),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        initialValue: options.prompt,
+                        decoration: const InputDecoration(
+                          labelText: 'Context (optional)',
+                          hintText: 'Describe the recording',
+                        ),
+                        maxLines: 3,
+                        minLines: 1,
+                        onChanged: (v) => change(options.copyWith(prompt: v)),
+                      ),
+                      const SizedBox(height: 18),
+                      _slider(LiveParam.cloudQuiet),
+                      _slider(LiveParam.cloudPhrase),
+                      _slider(LiveParam.cloudThreshold),
+                    ] else if (streaming) ...[
                       Text(
                         'Zipformer English',
                         style: Theme.of(context).textTheme.titleLarge,
@@ -165,8 +272,10 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
                       _slider(LiveParam.preview),
                       _slider(LiveParam.quiet),
                     ],
-                    _slider(LiveParam.threads),
-                    _slider(LiveParam.threshold),
+                    if (!options.openAI) ...[
+                      _slider(LiveParam.threads),
+                      _slider(LiveParam.threshold),
+                    ],
                     const Text(
                       'Lower the threshold for quiet voices. Raise it if background noise triggers captions.',
                     ),
@@ -198,12 +307,16 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
                 ),
               ),
               TextButton(
-                onPressed: () => change(
-                  LiveOptions(
-                    modelId: options.modelId,
-                    windowModel: options.windowModel,
-                  ),
-                ),
+                onPressed: () {
+                  resets++;
+                  change(
+                    LiveOptions(
+                      modelId: options.modelId,
+                      windowModel: options.windowModel,
+                      openAI: options.openAI,
+                    ),
+                  );
+                },
                 child: const Text('Reset parameters'),
               ),
             ],
@@ -284,7 +397,7 @@ class _OpenAIKeyDialogState extends State<OpenAIKeyDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Used only when you choose api.openai.com as your remote server. Live stays on this device.',
+          'Used for OpenAI Live Transcribe and for Record when you select the OpenAI server. Saving a key keeps your current transcription choices.',
         ),
         const SizedBox(height: 16),
         if (_saved) const Text('A key is saved for api.openai.com.'),

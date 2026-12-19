@@ -17,6 +17,9 @@ enum LiveParam {
   idle('Reset after silence', 2, 6, 3, 's'),
   phrase('Maximum phrase length', 5, 60, 20, 's', 5),
   paths('Beam width', 2, 8, 4),
+  cloudQuiet('Pause to finish a phrase', 300, 2000, 700, 'ms', 100),
+  cloudThreshold('Speech threshold', -65, -25, -48, 'dBFS'),
+  cloudPhrase('Maximum phrase length', 5, 60, 20, 's', 5),
   font('Caption size', 14, 36, 21, 'sp');
 
   const LiveParam(
@@ -45,19 +48,51 @@ class LiveOptions {
     this.retainAudio = false,
     this.follow = true,
     this.language = 'auto',
+    this.openAI = false,
+    this.delay = 'low',
+    this.languages = '',
+    this.prompt = '',
+    this.keywords = '',
   }) : windowModel = modelId == ModelStore.streamingId
            ? windowModel ?? parakeet
            : modelId;
   static const parakeet = 'parakeet_tdt_v3_sherpa';
   static const qwen = 'qwen3_asr_sherpa';
   static const ids = [parakeet, qwen, ModelStore.streamingId];
+  static const delays = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+  static const openAIModel = 'gpt-live-transcribe';
   static const _key = 'live.options.v1';
   final String modelId, windowModel, language;
   final Map<LiveParam, int> values;
   final bool beam, retainAudio, follow;
+  final bool openAI;
+  final String delay, languages, prompt, keywords;
+  List<String> get languageCodes => _hints(languages.toLowerCase());
+  List<String> get keywordList => _hints(keywords);
+  static List<String> _hints(String raw) => raw
+      .split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .toList();
+
+  String? get hintError {
+    if (languageCodes.any(
+      (s) => !RegExp(r'^(?:[a-z]{2,3}|zh-(?:cn|hk|tw))$').hasMatch(s),
+    )) {
+      return 'Use comma-separated language codes such as en, es, zh-tw.';
+    }
+    if (keywords.contains(RegExp(r'[<>\r\n]'))) {
+      return 'Enter keywords on one line without angle brackets.';
+    }
+    return null;
+  }
+
   bool get streaming => modelId == ModelStore.streamingId;
   int operator [](LiveParam p) => p.normalize(values[p]);
-  String get locale => streaming
+  String get locale => openAI
+      ? 'auto'
+      : streaming
       ? 'en-US'
       : modelId == qwen
       ? language
@@ -66,6 +101,11 @@ class LiveOptions {
   LiveOptions copyWith({
     String? modelId,
     String? language,
+    bool? openAI,
+    String? delay,
+    String? languages,
+    String? prompt,
+    String? keywords,
     bool? beam,
     bool? retainAudio,
     bool? follow,
@@ -75,6 +115,11 @@ class LiveOptions {
     modelId: modelId ?? this.modelId,
     windowModel: windowModel,
     language: language ?? this.language,
+    openAI: openAI ?? this.openAI,
+    delay: delay ?? this.delay,
+    languages: languages ?? this.languages,
+    prompt: prompt ?? this.prompt,
+    keywords: keywords ?? this.keywords,
     beam: beam ?? this.beam,
     retainAudio: retainAudio ?? this.retainAudio,
     follow: follow ?? this.follow,
@@ -99,6 +144,11 @@ class LiveOptions {
             ? language
             : 'auto',
         beam: data['beam'] == true,
+        openAI: data['openAI'] == true,
+        delay: delays.contains(data['delay']) ? data['delay'] as String : 'low',
+        languages: data['languages'] as String? ?? '',
+        prompt: data['prompt'] as String? ?? '',
+        keywords: data['keywords'] as String? ?? '',
         retainAudio: data['retainAudio'] == true,
         follow: data['follow'] != false,
         values: {
@@ -118,6 +168,11 @@ class LiveOptions {
         'windowModel': windowModel,
         'language': language,
         'beam': beam,
+        'openAI': openAI,
+        'delay': delay,
+        'languages': languages,
+        'prompt': prompt,
+        'keywords': keywords,
         'retainAudio': retainAudio,
         'follow': follow,
         for (final p in LiveParam.values) p.name: this[p],

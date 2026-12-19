@@ -174,6 +174,7 @@ class _AppControllerState extends State<AppController>
   final _polisher = TextPolisher();
   final _searchController = TextEditingController();
   late final _live = LiveSession(
+    keys: _remoteKeys,
     permission: () async {
       final granted = await _speech.requestPermissions();
       if (granted) {
