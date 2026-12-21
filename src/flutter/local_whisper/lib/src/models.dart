@@ -144,8 +144,10 @@ class RecordedAudio {
     required this.path,
     required this.duration,
     required this.localeId,
+    this.heardSpeech,
   });
 
+  final bool? heardSpeech;
   final String path;
   final double duration;
   final String localeId;
@@ -155,6 +157,7 @@ class RecordedAudio {
     required String fallbackLocale,
   }) {
     return RecordedAudio(
+      heardSpeech: json['heardSpeech'] as bool?,
       path: json['audioPath'] as String? ?? '',
       duration: (json['duration'] as num?)?.toDouble() ?? 0,
       localeId: json['localeId'] as String? ?? fallbackLocale,

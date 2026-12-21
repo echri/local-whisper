@@ -14,35 +14,32 @@ import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import java.io.ByteArrayOutputStream
 
 /** One capture per start/resume. The decoder drains it before a new capture can start. */
-internal class LiveCapture(val openAI: Boolean = false) {
+internal class LiveCapture(val openAI: Boolean, val processing: Map<String, Any>?) {
     @Volatile var stopping = false
     @Volatile var ended = false
     @Volatile var error: String? = null
-    private val frames = ArrayDeque<ByteArray>()
+    private val frames = ArrayDeque<AudioPacket>()
     private var buffered = 0
 
-    @Synchronized fun append(data: ByteArray) {
+    @Synchronized fun append(data: AudioPacket) {
         // Never silently drop words or grow memory indefinitely on a slow device.
-        if (buffered + data.size > 32000 * 60) {
+        if (buffered + data.audio.size > 32000 * 60) {
             error = "Recognition fell a minute behind. Recording stopped. Try streaming or a longer preview interval."
             stopping = true
             return
         }
         frames.addLast(data)
-        buffered += data.size
+        buffered += data.audio.size
     }
 
     @Synchronized fun read(): Map<String, Any?> {
-        val batch = ByteArrayOutputStream()
-        while (frames.isNotEmpty() && batch.size() < 32000) {
-            val next = frames.removeFirst()
-            buffered -= next.size
-            batch.write(next)
-        }
-        return mapOf("audio" to batch.toByteArray(), "pending" to buffered,
+        // One decision per packet, even when the decoder is catching up.
+        val next = frames.removeFirstOrNull()
+        buffered -= next?.audio?.size ?: 0
+        return mapOf("audio" to (next?.audio ?: ByteArray(0)), "pending" to buffered,
+            "original" to next?.original, "meter" to next?.meter,
             "done" to (ended && frames.isEmpty()), "error" to error, "stopping" to stopping)
     }
 }
@@ -54,9 +51,9 @@ class LiveMicrophoneService : Service() {
         private const val NOTIFICATION = 4420
         @Volatile private var current: LiveCapture? = null
 
-        fun start(context: Context, openAI: Boolean) {
+        fun start(context: Context, openAI: Boolean, processing: Map<String, Any>?) {
             check(current == null)
-            val capture = LiveCapture(openAI)
+            val capture = LiveCapture(openAI, processing)
             current = capture
             try {
                 ContextCompat.startForegroundService(context, Intent(context, LiveMicrophoneService::class.java))
@@ -142,16 +139,20 @@ class LiveMicrophoneService : Service() {
             recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, mono, pcm, maxOf(size * 2, 16000))
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            val bytes = ByteArray(3200)
-            while (!capture.stopping) {
-                val read = recorder.read(bytes, 0, bytes.size)
-                check(read > 0)
-                if (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true) {
-                    capture.error = "Another app took the microphone. Live stopped."
-                    break
+            val samples = ShortArray(1600)
+            MicProcessor(capture.processing).use { processor ->
+                while (!capture.stopping) {
+                    val read = recorder.read(samples, 0, samples.size)
+                    check(read > 0)
+                    if (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true) {
+                        capture.error = "Another app took the microphone. Live stopped."
+                        break
+                    }
+                    capture.append(processor.packet(samples, read))
                 }
-                capture.append(bytes.copyOf(read))
             }
+        } catch (_: LinkageError) {
+            capture.error = "Audio processing is unavailable. Select Original in Audio processing."
         } catch (_: Exception) {
             capture.error = "The microphone stopped. Check microphone access and try again."
         } finally {

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'audio_chunks.dart';
+import 'audio_processing.dart';
 import 'live_decoder.dart';
 import 'live_options.dart';
 import 'models.dart';
@@ -46,6 +47,8 @@ class LiveSession extends ChangeNotifier {
   RandomAccessFile? _audio;
   File? audioFile;
   double level = 0;
+  AudioMeter? meter;
+  late Map<String, Object> _captureSettings;
 
   void _update() {
     if (!_disposed) notifyListeners();
@@ -88,7 +91,14 @@ class LiveSession extends ChangeNotifier {
           (options.openAI ? OpenAILiveDecoder(keys) : LiveDecoder());
       await decoder.open(options, options.openAI ? '' : model!.localPath!);
       if (_disposed) return;
-      await channel.invokeMethod<void>('start', {'openAI': options.openAI});
+      _captureSettings = {
+        'openAI': options.openAI,
+        'processing': (await AudioProcessing.load()).native(
+          retainAudio: options.retainAudio,
+        ),
+      };
+      if (_disposed) return;
+      await channel.invokeMethod<void>('start', _captureSettings);
       if (_disposed) {
         await channel.invokeMethod<void>('discard');
         return;
@@ -136,7 +146,7 @@ class LiveSession extends ChangeNotifier {
         await _decoder!.open(options, '');
         if (_disposed) return;
       }
-      await channel.invokeMethod<void>('start', {'openAI': _cloud != null});
+      await channel.invokeMethod<void>('start', _captureSettings);
       if (_disposed) {
         await channel.invokeMethod<void>('discard');
         return;
@@ -148,6 +158,7 @@ class LiveSession extends ChangeNotifier {
   }
 
   void _listen() {
+    meter = null;
     _pause = false;
     phase = LivePhase.listening;
     _update();
@@ -185,9 +196,14 @@ class LiveSession extends ChangeNotifier {
           _update();
         }
         if (bytes.isNotEmpty || done || _cloud != null) {
-          await _audio?.writeFrom(bytes);
+          if (bytes.isNotEmpty) {
+            final readings = data['meter'];
+            meter = readings is Map ? AudioMeter.fromMap(readings) : null;
+            await _audio?.writeFrom((data['original'] as Uint8List?) ?? bytes);
+          }
           final update = await _decoder!.accept(
             bytes,
+            speech: meter?.speech,
             flush: done,
             behind: lagMs > 1200,
           );

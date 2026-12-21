@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'audio_processing.dart';
 import 'history_store.dart';
 import 'live_options.dart';
 import 'live_session.dart';
@@ -17,6 +18,7 @@ import 'remote_engine.dart';
 import 'setup_service.dart';
 import 'text_polisher.dart';
 
+part 'app_audio.dart';
 part 'app_onboarding.dart';
 part 'app_pages.dart';
 part 'app_remote.dart';
@@ -773,6 +775,10 @@ class _AppControllerState extends State<AppController>
       model: model,
       language: language,
     );
+    if (audio.heardSpeech == false) {
+      _showError('No speech detected. Tap Try again to transcribe anyway.');
+      return;
+    }
     await _transcribePending(
       notice: autoStopped
           ? 'Max duration reached. The text is ready.'
@@ -1648,6 +1654,7 @@ class _AppControllerState extends State<AppController>
     }
     final pages = [
       RecordPage(
+        meter: _speech.meter,
         phase: _phase,
         level: _level,
         elapsed: _recordingElapsed,

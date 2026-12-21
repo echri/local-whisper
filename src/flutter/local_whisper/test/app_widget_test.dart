@@ -25,6 +25,8 @@ void main() {
   var keyboardSeen = false;
   var stopTranscript = 'um hello comma this is local whisper period';
   var stopDuration = 2.2;
+  bool? heardSpeech;
+  var transcriptions = 0;
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('local-whisper-widget-');
@@ -35,6 +37,8 @@ void main() {
     keyboardSeen = false;
     stopTranscript = 'um hello comma this is local whisper period';
     stopDuration = 2.2;
+    heardSpeech = null;
+    transcriptions = 0;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_speechChannel, (call) async {
@@ -65,9 +69,11 @@ void main() {
               return {
                 'audioPath': '${tempDir.path}/recording.wav',
                 'duration': stopDuration,
+                'heardSpeech': heardSpeech,
                 'localeId': startPayload?['locale'] ?? 'en-US',
               };
             case 'transcribeFile':
+              transcriptions++;
               return {
                 'transcript': stopTranscript,
                 'rawTranscript': stopTranscript,
@@ -368,6 +374,30 @@ void main() {
     expect(find.text('Clean Dictation'), findsWidgets);
     expect(find.text('Hello, this is local whisper.'), findsOneWidget);
     expect(find.byTooltip('Re-polish'), findsOneWidget);
+  });
+
+  testWidgets('Record holds a noise-only clip until the user retries', (
+    tester,
+  ) async {
+    heardSpeech = false;
+    await _pumpApp(
+      tester,
+      storage: tempDir,
+      installedModelPath: installedModelPath,
+      onboardingComplete: true,
+    );
+    await tester.tap(find.widgetWithIcon(FilledButton, Icons.mic_rounded));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.widgetWithIcon(FilledButton, Icons.stop_rounded));
+    await _settle(tester);
+    expect(transcriptions, 0);
+    expect(find.textContaining('No speech detected'), findsOneWidget);
+    expect(find.text('Delete recording'), findsOneWidget);
+    await tester.ensureVisible(find.text('Try again'));
+    await tester.pump();
+    await tester.tap(find.text('Try again'));
+    await _settle(tester);
+    expect(transcriptions, 1);
   });
 
   testWidgets('short and empty recordings show actionable errors', (

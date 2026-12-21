@@ -2,6 +2,7 @@ part of 'app.dart';
 
 class RecordPage extends StatelessWidget {
   const RecordPage({
+    this.meter,
     required this.phase,
     required this.level,
     required this.elapsed,
@@ -31,6 +32,7 @@ class RecordPage extends StatelessWidget {
   });
 
   final RecorderPhase phase;
+  final AudioMeter? meter;
   final double level;
   final Duration elapsed;
   final bool recordReady;
@@ -167,6 +169,7 @@ class RecordPage extends StatelessWidget {
                       ? onCancelProcessing
                       : null,
                 ),
+                if (recording && meter != null) _AudioMonitor(meter!),
                 const SizedBox(height: 18),
                 AnimatedSwitcher(
                   duration: const Duration(milliseconds: 240),
@@ -1925,6 +1928,10 @@ class SettingsPage extends StatelessWidget {
             ],
           ),
         ),
+        if (Platform.isAndroid) ...[
+          const SizedBox(height: 14),
+          const _AudioSettingsTile(),
+        ],
         const SizedBox(height: 14),
         _Panel(
           child: Column(

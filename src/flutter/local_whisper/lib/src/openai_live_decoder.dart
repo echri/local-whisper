@@ -86,9 +86,10 @@ class OpenAILiveDecoder implements LiveDecoder {
     Uint8List pcm, {
     bool flush = false,
     bool behind = false,
+    bool? speech,
   }) async {
     final session = _session!;
-    final result = await session.process(pcm, flush);
+    final result = await session.process(pcm, flush, speech);
     if (flush) {
       // Pause releases the connection. Resume starts a fresh session with the
       // same recording timeline and re-reads the key from secure storage.
@@ -286,7 +287,7 @@ class _Transcription {
     _odd = false;
   }
 
-  void _frame(Uint8List pcm) {
+  void _frame(Uint8List pcm, bool? detected) {
     final data = ByteData.sublistView(pcm);
     final count = pcm.length ~/ 2;
     _samples += count;
@@ -295,7 +296,7 @@ class _Transcription {
       final x = data.getInt16(i, Endian.little) / 32768;
       energy += x * x;
     }
-    final speech = energy > _threshold * count;
+    final speech = detected != false && energy > _threshold * count;
     if (!speech && _sent == 0) {
       _lead.add(pcm);
       if (_lead.length > 2) _lead.removeFirst();
@@ -312,9 +313,12 @@ class _Transcription {
     }
   }
 
-  Future<LiveUpdate> process(Uint8List pcm, bool flush) async {
+  Future<LiveUpdate> process(Uint8List pcm, bool flush, bool? speech) async {
     for (var i = 0; i < pcm.length && _error == null; i += 3200) {
-      _frame(Uint8List.sublistView(pcm, i, math.min(i + 3200, pcm.length)));
+      _frame(
+        Uint8List.sublistView(pcm, i, math.min(i + 3200, pcm.length)),
+        speech,
+      );
     }
     if (flush && _error == null) {
       _commit();

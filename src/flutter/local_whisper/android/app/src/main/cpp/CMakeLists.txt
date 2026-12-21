@@ -1,0 +1,88 @@
+cmake_minimum_required(VERSION 3.22)
+project(whisper_audio LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+
+# Pin source and digest. Build only the DSP libraries, without a WebRTC client.
+include(FetchContent)
+FetchContent_Declare(agc
+  URL https://codeload.github.com/Enaium/webrtc-agc2/tar.gz/aaf7c8d42adef834a9ea310da5f1da7904222e28
+  URL_HASH SHA256=fa4a9410f4246d3cc0740049618251ac855cd5598ff31ec7413cfaac45a96ce9)
+FetchContent_Declare(ns
+  URL https://codeload.github.com/cpuimage/WebRTC_NS_CPP/tar.gz/a0421aed18e2659e84b4350cb9a89a55a585792b
+  URL_HASH SHA256=58d4c154ddbaF50D2b4fcfd583a27b6562c854c834a8aa00fa138e5ddd101e5b)
+FetchContent_Populate(agc)
+FetchContent_Populate(ns)
+
+file(GLOB_RECURSE gain_sources "${agc_SOURCE_DIR}/src/*.cc" "${agc_SOURCE_DIR}/src/*.c")
+if(NOT WIN32)
+  list(FILTER gain_sources EXCLUDE REGEX "/win32.cc$")
+elseif(MINGW)
+  # MSVC-specific thread naming uses SEH, unsupported in MinGW.
+  list(FILTER gain_sources EXCLUDE REGEX "/platform_thread_types.cc$")
+  list(APPEND gain_sources mingw_thread.cc)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+  list(FILTER gain_sources EXCLUDE REGEX "_neon.cc$")
+  foreach(source IN LISTS gain_sources)
+    if(source MATCHES "_avx2.cc$")
+      if(MSVC)
+        set_source_files_properties(${source} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+      else()
+        set_source_files_properties(${source} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+      endif()
+    endif()
+  endforeach()
+else()
+  list(FILTER gain_sources EXCLUDE REGEX "_(avx2|sse|sse2).cc$")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    add_compile_definitions(WEBRTC_HAS_NEON)
+  else()
+    list(FILTER gain_sources EXCLUDE REGEX "_neon.cc$")
+  endif()
+endif()
+if(WIN32)
+  add_compile_definitions(WEBRTC_WIN NOMINMAX _USE_MATH_DEFINES WIN32_LEAN_AND_MEAN)
+elseif(ANDROID)
+  add_compile_definitions(WEBRTC_POSIX WEBRTC_ANDROID WEBRTC_LINUX)
+else()
+  add_compile_definitions(WEBRTC_POSIX WEBRTC_LINUX)
+endif()
+add_library(gain STATIC ${gain_sources})
+if(ANDROID)
+  # Android exposes gettid through unistd.h. The desktop Linux include
+  # asm/unistd_64.h is unavailable on the NDK's 32-bit ARM target.
+  set_source_files_properties("${agc_SOURCE_DIR}/src/rtc_base/platform_thread_types.cc"
+    PROPERTIES COMPILE_OPTIONS "-UWEBRTC_LINUX;-include;unistd.h;-include;sys/prctl.h")
+  target_include_directories(gain PRIVATE "${ANDROID_NDK}/sources/android/cpufeatures")
+endif()
+target_include_directories(gain PUBLIC "${agc_SOURCE_DIR}/src")
+
+# Each extraction contains a different AudioBuffer ABI. Isolate the older
+# suppressor and its C filter functions in a separate translation unit.
+file(GLOB ns_sources "${ns_SOURCE_DIR}/ns/*.cc" "${ns_SOURCE_DIR}/ns/*.c")
+add_library(noise STATIC noise.cc ${ns_sources})
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(noise PRIVATE -include stdint.h)
+endif()
+target_include_directories(noise PRIVATE "${ns_SOURCE_DIR}")
+target_compile_definitions(noise PRIVATE webrtc=lw_ns rtc=lw_rtc
+  WebRtcSpl_AnalysisQMF=LwAnalysisQMF WebRtcSpl_SynthesisQMF=LwSynthesisQMF
+  WebRtcSpl_AllPassQMF=LwAllPassQMF)
+add_library(processor STATIC processor.cc)
+target_link_libraries(processor PRIVATE gain noise)
+if(ANDROID)
+  add_library(whisper_audio SHARED bridge.cc)
+  target_link_libraries(whisper_audio PRIVATE processor log)
+else()
+  if(WIN32)
+    target_link_libraries(gain PUBLIC winmm ws2_32)
+  endif()
+  add_executable(audio_test audio_test.cc)
+  target_link_libraries(audio_test PRIVATE processor)
+  enable_testing()
+  add_test(NAME audio_processing COMMAND audio_test)
+endif()

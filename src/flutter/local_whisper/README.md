@@ -6,6 +6,20 @@ Mobile is both the recorder app and the keyboard. Record in the app, keep model 
 
 iOS records with `AVAudioEngine` and transcribes locally with WhisperKit/Core ML or Apple SpeechTranscriber on supported iOS 26 hardware. Android records 16 kHz mono WAV audio, transcribes on-device with `sherpa_onnx`, and owns the native input method and setup path. There is no cloud speech fallback.
 
+## Microphone processing on Android
+
+Open **Settings → Audio processing** or **Live settings → Audio processing**. Tap **Save** to apply the settings to the next Record or Live session. Resuming a paused session keeps its original settings. The phone processes the microphone signal before local recognition or upload to the server you selected. The filters work offline.
+
+Start with **Balanced** for a steady fan or air conditioner. Try **Noisy room** if fan noise still triggers captions. If soft words disappear, try **Quiet room** or reduce suppression. **Distant speaker** allows more gain, which can also raise room noise. **Original** bypasses the app’s filters, gain, limiter and speech detector. The phone can still apply its own microphone processing.
+
+Changing a filter or gain control selects **Custom**. The 80 Hz high-pass filter reduces rumble. Noise suppression ranges from Off to Very high. Expand **Gain limits and speed** to adjust the maximum and initial boost, adjustment rate, headroom and background noise target. More headroom leaves more room for peaks. A lower noise target limits how much background noise automatic gain can raise. Turn off **Automatic gain** to use a fixed level. Both gain modes include a peak limiter. A limiter cannot restore audio already distorted at the microphone.
+
+Tap **Audio levels** while recording to compare the microphone input and processed output in dBFS. The display shows the gain applied after filtering and, with speech detection on, a speech indicator and an estimate of the output noise during pauses.
+
+With **Speech detection** on, Record holds a clip with no detected speech before transcription or upload. Tap **Try again** to transcribe it anyway or **Delete recording** to discard it. Live uses speech detection together with its volume threshold. OpenAI Live keeps a short lead-in and sends some surrounding sound with speech. These controls do not remove every background sound or other speakers.
+
+**Keep audio for WAV export** in Live settings saves the processed signal by default. Switch on **Export original Live audio** under Audio processing to save the microphone signal before filtering while still transcribing the processed signal. This setting alone does not enable audio retention.
+
 ## Live transcription on Android
 
 Open **Live** (the waveform beside Record) and choose **On device** or **OpenAI**. The choice is separate from Record. Selecting a provider does not start the microphone.
@@ -34,6 +48,20 @@ Copy the result or export plain text, Markdown or SRT subtitles from Live or His
 ## Optional OpenAI API key
 
 In **Settings → Remote server → OpenAI API key**, save, replace or remove the same key used by OpenAI Live. The app uses per-server storage backed by Android Keystore or iOS Keychain. Saving a key keeps your current model and server selection. To use the key for Record, explicitly configure OpenAI in **Remote server settings** and select the remote model.
+
+## Building Android audio processing
+
+Install Android SDK CMake 3.22.1 and the Flutter SDK’s NDK version. The first native build fetches two SHA-256-pinned WebRTC source archives for [gain control and speech detection](https://github.com/Enaium/webrtc-agc2) and [noise suppression](https://github.com/cpuimage/WebRTC_NS_CPP). The APK includes the third-party notices in `assets/audio-licenses.txt`. Processing runs on 10 ms frames of 16 kHz mono audio. It needs no runtime download.
+
+To test the same processor on a development machine with CMake and a C++20 compiler, run the following from this directory.
+
+```bash
+cmake -S android/app/src/main/cpp -B build/audio -DCMAKE_BUILD_TYPE=Release
+cmake --build build/audio --config Release
+ctest --test-dir build/audio -C Release --output-on-failure
+```
+
+Set `LOCAL_WHISPER_AUDIO_TEST` to the absolute path of the resulting `audio_test` executable alongside the real-model fixture settings below. The inference tests then process fan noise, recorded speech and their mixture before recognition.
 
 ## Checks
 

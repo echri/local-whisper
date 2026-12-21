@@ -73,12 +73,14 @@ class MainActivity : FlutterActivity() {
     private val interruptionSent = AtomicBoolean(false)
 
     @Volatile private var latestLevel: Double = 0.0
+    @Volatile private var latestMeter: Map<String, Any>? = null
+    @Volatile private var heardSpeech: Boolean? = null
 
     @Volatile private var recordedPcmBytes: Long = 0
     private val levelTicker =
         object : Runnable {
             override fun run() {
-                levelSink?.success(latestLevel.coerceIn(0.0, 1.0))
+                levelSink?.success(latestMeter?.plus("level" to latestLevel) ?: latestLevel)
                 if (recordingActive.get()) {
                     handler.postDelayed(this, 120)
                 }
@@ -94,7 +96,7 @@ class MainActivity : FlutterActivity() {
                         "start" -> {
                             check(!recordingActive.get())
                             check(hasMicrophonePermission())
-                            LiveMicrophoneService.start(this, call.argument<Boolean>("openAI") == true)
+                            LiveMicrophoneService.start(this, call.argument<Boolean>("openAI") == true, call.argument("processing"))
                             result.success(null)
                         }
                         "read" -> result.success(LiveMicrophoneService.read())
@@ -145,7 +147,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "start" -> {
-                    startRecording(call.argument<String>("locale") ?: "en-US", result)
+                    startRecording(call.argument<String>("locale") ?: "en-US", call.argument("processing"), result)
                 }
 
                 "stop" -> {
@@ -362,6 +364,7 @@ class MainActivity : FlutterActivity() {
 
     private fun startRecording(
         locale: String,
+        processing: Map<String, Any>?,
         result: MethodChannel.Result,
     ) {
         if (!hasMicrophonePermission()) {
@@ -382,7 +385,8 @@ class MainActivity : FlutterActivity() {
         val bufferSize = max(minBufferSize, audioSampleRate / 5 * 2)
         val nextRecorder =
             AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                if (processing?.get("enabled") == true) MediaRecorder.AudioSource.VOICE_RECOGNITION
+                else MediaRecorder.AudioSource.MIC,
                 audioSampleRate,
                 audioChannel,
                 audioEncoding,
@@ -404,6 +408,8 @@ class MainActivity : FlutterActivity() {
             recordingActive.set(true)
             interruptionSent.set(false)
             recordedPcmBytes = 0
+            latestMeter = null
+            heardSpeech = null
             latestLevel = 0.0
             recorder = nextRecorder
             recordingFile = target
@@ -411,7 +417,7 @@ class MainActivity : FlutterActivity() {
             recordingStartedAt = System.currentTimeMillis()
             recordingThread =
                 Thread(
-                    { recordPcmToWav(nextRecorder, target, bufferSize) },
+                    { recordPcmToWav(nextRecorder, target, processing) },
                     "LocalWhisperAndroidRecorder",
                 ).also { it.start() }
             watchForSilencing(nextRecorder)
@@ -499,6 +505,7 @@ class MainActivity : FlutterActivity() {
         result.success(
             mapOf(
                 "audioPath" to activeFile.absolutePath,
+                "heardSpeech" to heardSpeech,
                 "duration" to if (capturedSeconds > 0) capturedSeconds else duration,
                 "localeId" to recordingLocale,
                 "onDevice" to true,
@@ -530,35 +537,40 @@ class MainActivity : FlutterActivity() {
     private fun recordPcmToWav(
         audioRecord: AudioRecord,
         target: File,
-        bufferSize: Int,
+        processing: Map<String, Any>?,
     ) {
-        val samples = ShortArray(bufferSize / 2)
-        val bytes = ByteArray(samples.size * 2)
+        val samples = ShortArray(1600)
         try {
-            FileOutputStream(target, true).use { output ->
-                while (recordingActive.get()) {
-                    val read = audioRecord.read(samples, 0, samples.size)
-                    if (read < 0) {
-                        // A dead or invalid recorder returns errors forever;
-                        // retrying would spin the CPU at 100%.
-                        notifyInterrupted(
-                            "Recording stopped because the microphone stopped working. The text so far is ready.",
-                        )
-                        break
+            MicProcessor(processing).use { processor ->
+                if (processor.detectSpeech) heardSpeech = false
+                FileOutputStream(target, true).use { output ->
+                    while (recordingActive.get()) {
+                        val read = audioRecord.read(samples, 0, samples.size)
+                        if (read < 0) {
+                            // A dead or invalid recorder returns errors forever;
+                            // retrying would spin the CPU at 100%.
+                            notifyInterrupted(
+                                "Recording stopped because the microphone stopped working. The text so far is ready.",
+                            )
+                            break
+                        }
+                        if (read == 0) continue
+                        val packet = processor.packet(samples, read)
+                        latestMeter = packet.meter
+                        if (packet.meter["speech"] == true) heardSpeech = true
+                        var peak = 0
+                        for (index in 0 until read) {
+                            val sample = samples[index]
+                            peak = max(peak, abs(sample.toInt()))
+                        }
+                        output.write(packet.audio)
+                        recordedPcmBytes += read * 2L
+                        latestLevel = (peak / 32767.0).coerceIn(0.0, 1.0)
                     }
-                    if (read == 0) continue
-                    val byteBuffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                    var peak = 0
-                    for (index in 0 until read) {
-                        val sample = samples[index]
-                        peak = max(peak, abs(sample.toInt()))
-                        byteBuffer.putShort(sample)
-                    }
-                    output.write(bytes, 0, read * 2)
-                    recordedPcmBytes += read * 2L
-                    latestLevel = (peak / 32767.0).coerceIn(0.0, 1.0)
                 }
             }
+        } catch (_: LinkageError) {
+            notifyInterrupted("Audio processing is unavailable. Select Original in Audio processing.")
         } catch (_: Exception) {
             notifyInterrupted(
                 "Recording stopped because the audio could not be saved. The text so far is ready.",

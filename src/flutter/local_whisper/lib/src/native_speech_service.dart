@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'audio_processing.dart';
 import 'models.dart';
 import 'sherpa_speech_service.dart';
 
@@ -27,6 +28,7 @@ class NativeSpeechService {
   static final _interruptions = StreamController<String>.broadcast();
 
   Stream<double>? _levelStream;
+  AudioMeter? meter;
   final _sherpa = SherpaSpeechService();
 
   /// Messages from the recorder when the system took the microphone away
@@ -45,7 +47,9 @@ class NativeSpeechService {
 
   Stream<double> get levelStream {
     return _levelStream ??= _levels.receiveBroadcastStream().map((event) {
-      if (event is num) return event.toDouble().clamp(0, 1);
+      meter = event is Map ? AudioMeter.fromMap(event) : null;
+      final level = event is Map ? event['level'] : event;
+      if (level is num) return level.toDouble().clamp(0, 1);
       return 0.0;
     });
   }
@@ -96,7 +100,10 @@ class NativeSpeechService {
     required String model,
     String? modelPath,
   }) async {
+    meter = null;
     await _method.invokeMethod<void>('start', {
+      if (Platform.isAndroid)
+        'processing': (await AudioProcessing.load()).native(),
       'locale': locale,
       'model': model,
       if (modelPath != null && modelPath.isNotEmpty) 'modelPath': modelPath,

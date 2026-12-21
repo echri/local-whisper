@@ -72,11 +72,12 @@ class LiveDecoder {
     Uint8List pcm, {
     bool flush = false,
     bool behind = false,
+    bool? speech,
   }) async {
     if (_closed || _commands == null) {
       throw const LocalWhisperException('The speech worker is unavailable.');
     }
-    _commands!.send((pcm, flush, behind));
+    _commands!.send((pcm, flush, behind, speech));
     return (await _next()) as LiveUpdate;
   }
 
@@ -104,8 +105,9 @@ Future<void> _decodeMain(List<Object?> args) async {
     reply.send(inbox.sendPort);
     await for (final message in inbox) {
       if (message == null) break;
-      final (bytes, flush, behind) = message as (Uint8List, bool, bool);
-      reply.send(engine.process(bytes, flush, behind));
+      final (bytes, flush, behind, speech) =
+          message as (Uint8List, bool, bool, bool?);
+      reply.send(engine.process(bytes, flush, behind, speech));
     }
   } catch (error) {
     reply.send(
@@ -135,7 +137,7 @@ abstract class _Engine {
     start = ms;
   }
 
-  LiveUpdate process(Uint8List bytes, bool flush, bool behind) {
+  LiveUpdate process(Uint8List bytes, bool flush, bool behind, bool? speech) {
     final data = ByteData.sublistView(bytes);
     for (var i = 0; i < bytes.length; i += 3200) {
       final frame = Float32List(math.min(3200, bytes.length - i) ~/ 2);
@@ -143,7 +145,7 @@ abstract class _Engine {
         frame[j] = data.getInt16(i + 2 * j, Endian.little) / 32768;
       }
       cursor += frame.length;
-      feed(frame, behind || i + 3200 < bytes.length || flush);
+      feed(frame, behind || i + 3200 < bytes.length || flush, speech);
     }
     if (flush) finish();
     final update = LiveUpdate(List.of(cues), partial, ms);
@@ -151,7 +153,7 @@ abstract class _Engine {
     return update;
   }
 
-  void feed(Float32List samples, bool skipPreview);
+  void feed(Float32List samples, bool skipPreview, bool? detected);
   void finish();
   void close();
 }
@@ -196,10 +198,10 @@ class _Streaming extends _Engine {
   }
 
   @override
-  void feed(Float32List samples, bool skipPreview) {
+  void feed(Float32List samples, bool skipPreview, bool? detected) {
     if (!hasSpeech) {
       final energy = samples.fold<double>(0, (sum, x) => sum + x * x);
-      hasSpeech = energy > threshold * samples.length;
+      hasSpeech = detected != false && energy > threshold * samples.length;
     }
     stream.acceptWaveform(samples: samples, sampleRate: liveRate);
     _decode();
@@ -250,12 +252,12 @@ class _Windows extends _Engine {
   bool speech = false;
   String previous = '';
   @override
-  void feed(Float32List samples, bool skipPreview) {
+  void feed(Float32List samples, bool skipPreview, bool? detected) {
     double energy = 0;
     for (final x in samples) {
       energy += x * x;
     }
-    final voiced = energy > threshold * samples.length;
+    final voiced = detected != false && energy > threshold * samples.length;
     if (voiced) {
       speech = true;
       quiet = 0;

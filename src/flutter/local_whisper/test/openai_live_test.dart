@@ -239,6 +239,24 @@ void main() {
     },
   );
 
+  test('loud non-speech sends no audio to OpenAI', () async {
+    final messages = <String>[];
+    final decoder = await _server(_Keys(), (socket, msg) {
+      messages.add(msg['type'] as String);
+      if (msg['type'] == 'session.update') {
+        socket.add(jsonEncode({'type': 'session.updated'}));
+      }
+    });
+    await decoder.open(_cloud, '');
+    for (var i = 0; i < 20; i++) {
+      await decoder.accept(_speech(), speech: false);
+    }
+    final result = await decoder.accept(Uint8List(0), flush: true);
+    expect(result.elapsedMs, 2000);
+    expect(result.cues, isEmpty);
+    expect(messages, ['session.update']);
+  });
+
   test('rejected session fails before microphone capture', () async {
     final decoder = await _server(_Keys(), (socket, msg) {
       socket.add(

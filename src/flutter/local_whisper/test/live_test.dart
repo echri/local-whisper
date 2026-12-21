@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_whisper_flutter/src/app.dart';
 import 'package:local_whisper_flutter/src/audio_chunks.dart';
+import 'package:local_whisper_flutter/src/audio_processing.dart';
 import 'package:local_whisper_flutter/src/history_store.dart';
 import 'package:local_whisper_flutter/src/live_decoder.dart';
 import 'package:local_whisper_flutter/src/live_options.dart';
@@ -22,6 +23,8 @@ final _installed = ModelStore.catalog
 class _Decoder implements LiveDecoder {
   int elapsed = 0;
   bool closed = false;
+  int? firstSample;
+  bool? detected;
   @override
   Future<void> open(
     LiveOptions options,
@@ -36,8 +39,13 @@ class _Decoder implements LiveDecoder {
     Uint8List pcm, {
     bool flush = false,
     bool behind = false,
+    bool? speech,
   }) async {
     expect(closed, isFalse);
+    if (pcm.isNotEmpty) {
+      firstSample ??= pcm.first;
+      detected = speech;
+    }
     elapsed += pcm.length ~/ 32;
     if (flush) {
       return LiveUpdate(
@@ -152,6 +160,10 @@ void main() {
       messenger.setMockMethodCallHandler(LiveSession.channel, (call) async {
         switch (call.method) {
           case 'start':
+            expect(
+              call.arguments['processing'],
+              const AudioProcessing().native(),
+            );
             starts++;
             stopping = false;
           case 'stop':
@@ -160,6 +172,13 @@ void main() {
           case 'read':
             return {
               'audio': Uint8List(3200),
+              'meter': {
+                'input': -31.2,
+                'output': -23.8,
+                'gain': 8.1,
+                'noise': -51.7,
+                'speech': true,
+              },
               'pending': 0,
               'stopping': stopping,
               'done': stopping,
@@ -203,6 +222,13 @@ void main() {
       await tester.pump();
       expect(find.text('draft'), findsOneWidget);
       expect(saved, isEmpty);
+      await tester.tap(find.text('Audio levels'));
+      await tester.pump();
+      expect(find.text('-31 dBFS'), findsOneWidget);
+      expect(find.text('-24 dBFS'), findsOneWidget);
+      expect(find.text('Speech'), findsOneWidget);
+      expect(find.text('Noise ≈ -52 dBFS'), findsOneWidget);
+      expect(find.text('Gain 8.1 dB'), findsOneWidget);
       await tester.tap(find.text('Pause'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 90));
@@ -243,14 +269,28 @@ void main() {
       final samples = Uint8List(6400)
         ..[0] = 1
         ..[6398] = 7;
+      const profile = AudioProcessing(originalWav: true);
+      await profile.save();
+      final decoder = _Decoder();
       String? exported;
       messenger.setMockMethodCallHandler(LiveSession.channel, (call) async {
         switch (call.method) {
           case 'start':
+            expect(
+              call.arguments['processing'],
+              profile.native(retainAudio: true),
+            );
             return null;
           case 'read':
             return {
-              'audio': samples,
+              'audio': Uint8List(6400)..[0] = 42,
+              'original': samples,
+              'meter': {
+                'input': -35,
+                'output': -24,
+                'gain': 11,
+                'speech': true,
+              },
               'pending': 0,
               'stopping': true,
               'done': true,
@@ -267,7 +307,7 @@ void main() {
       var failSave = true;
       final session = LiveSession(
         permission: () async => true,
-        decoder: _Decoder.new,
+        decoder: () => decoder,
         save: (_) async {
           if (failSave) throw const FileSystemException();
         },
@@ -279,6 +319,9 @@ void main() {
       }
       expect(session.phase, LivePhase.finished);
       expect(session.error, 'Microphone interrupted');
+      expect(decoder.firstSample, 42);
+      expect(decoder.detected, isTrue);
+      expect(session.meter?.gain, 11);
       expect(session.saveError, contains('Could not save'));
       final file = session.audioFile!;
       final wav = await readPcmWav(file.path);
@@ -306,6 +349,10 @@ void main() {
         switch (call.method) {
           case 'start':
             expect(call.arguments['openAI'], isTrue);
+            expect(
+              call.arguments['processing'],
+              const AudioProcessing().native(),
+            );
             starts++;
             return null;
           case 'read':

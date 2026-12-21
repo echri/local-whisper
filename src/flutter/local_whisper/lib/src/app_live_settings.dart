@@ -283,6 +283,8 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
                 ),
               ),
               const SizedBox(height: 12),
+              const _AudioSettingsTile(),
+              const SizedBox(height: 12),
               _Panel(
                 child: Column(
                   children: [

@@ -233,6 +233,8 @@ class _LivePageState extends State<LivePage> {
                 : live.level,
             semanticsLabel: 'Microphone level',
           ),
+        if (phase == LivePhase.listening && live.meter != null)
+          _AudioMonitor(live.meter!),
         if (live.lagMs > 2000)
           Text('Catching up · ${live.lagMs ~/ 1000} s behind'),
         Expanded(
